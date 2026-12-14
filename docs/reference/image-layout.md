@@ -250,9 +250,37 @@ ISO `chalkos-installer.iso`, `chalkos-installer.iso.json`, which describes the I
 as `repart-output.json` does, and a `metadata.json` of the same fields, with the ID
 `chalkos-installer`, no name or platform, and the installer's root hash, revision, tag and Bootstrap CA.
 
+## Image formats { #formats }
+
+An image format is one way of storing a chalkos image as OCI manifests: which manifest a reference
+names, which manifests refer to it, and which platforms' images it stores. chalkos supports two,
+and each platform's images use exactly one of them:
+
+| Format | Root manifest, which a reference and a tag name | Manifests that refer to it | Platforms |
+| --- | --- | --- | --- |
+| `disk` | A node image: artifact type `application/vnd.chalkos.image.v1`, config the header, layers the store, hash tree, UKI, boot loader and contract ([OCI artifact](#oci-artifact)). | none | every platform but `container`, a flavor's own included |
+| `container` | A runnable image manifest without an artifact type, annotated `dev.chalkos.image.format: container`, with the digest of its contract layer and the image's name and root hash. | One contract artifact, `application/vnd.chalkos.image.contract.v1`, whose `subject` is the root ([Container images in registries](#container-referrers)). | `container` |
+
+chalkctl, chalkbuild and the SDK pick an image's format by its root manifest alone, and read the
+image through that format. A manifest of no supported format is refused with an error that names
+the supported ones, so a plain image fails as:
+
+```console
+$ chalkctl validate
+chalkctl: the image lab of node n1: ghcr.io/example/alpine:3: it is no chalkos image: its manifest names no chalkos artifact type or dev.chalkos.image.format annotation; the supported formats are disk (a node image: one manifest of the artifact type application/vnd.chalkos.image.v1 with the store, hash tree, UKI, boot loader and contract as layers); container (a runnable image manifest annotated dev.chalkos.image.format=container, whose contract is an OCI referrer of the artifact type application/vnd.chalkos.image.contract.v1 that the manifest pins by its dev.chalkos.image.contract annotation)
+```
+
+A manifest that names chalkos but is no format's root, such as a container image's contract named
+by its own digest, fails with `its manifest, of the artifact type "application/vnd.chalkos.image.contract.v1" and the config media type "application/vnd.chalkos.image.header.v1+json", is the image of no supported format`.
+An image whose header names a platform of the other format fails too, for example `it is an
+image of the container format, but its header names the platform kvm, whose images the disk
+format stores`. A node installs and upgrades images of the `disk` format alone, and
+[`chalkbuild sign`](cli/chalkbuild_sign.md) signs those alone.
+
 ## OCI artifact { #oci-artifact }
 
-An OCI artifact holds an image for publishing to a registry. An image of `mkImage` carries it as
+An OCI artifact holds a node image, of the [`disk` format](#formats), for publishing to a
+registry. An image of `mkImage` carries it as
 `oci`, such as `images.node-kvm.oci`, and [`chalkbuild oci`](cli/chalkbuild_oci.md) writes it from
 an image directory. Both write an OCI image layout: the file `oci-layout`, an `index.json` that
 names one manifest, and the blobs below `blobs/sha256/`. The manifest has the artifact type
@@ -265,7 +293,7 @@ names one manifest, and the blobs below `blobs/sha256/`. The manifest has the ar
 | layer | `application/vnd.chalkos.image.hash-tree.v1` | The store's dm-verity hash tree. |
 | layer | `application/vnd.chalkos.image.uki.v1` | The UKI. |
 | layer | `application/vnd.chalkos.image.boot-loader.v1` | systemd-boot. |
-| layer | `application/vnd.chalkos.image.contract.v1.tar` | The contract: `metadata.json`, `schemas/`, `repart.d/`, `facts/`, and `orchestration.json`, `hooks.json` and `secrets.json` when the image directory holds them. |
+| layer | `application/vnd.chalkos.image.contract.v1.tar` | The contract: `metadata.json`, `schemas/`, `repart.d/`, and `flavor-facts.json`, `orchestration.json`, `hooks.json` and `secrets.json` when the image directory holds them. |
 
 The header of the image `node-metal` reads:
 
@@ -325,6 +353,108 @@ The manifest of an image built with a revision and a tag reads, in part:
 }
 ```
 
+## Container images in registries { #container-referrers }
+
+A container image in a registry is two manifests under one reference, so that Docker and chalkctl
+read the same image. The reference names the runnable image, which Docker and containerlab run.
+The image's contract, which chalkctl reads, is a second manifest that refers to the runnable one
+through its `subject`, an OCI referrer. chalkctl finds it through the registry's referrers API, or
+through the tag `sha256-<runnable digest>` on a registry without that API, such as GHCR, as
+cosign finds its signatures.
+
+The runnable manifest carries four annotations besides the image's own
+[annotations](#oci-annotations):
+
+| Annotation | Value |
+| --- | --- |
+| `dev.chalkos.image.format` | `container`, the [format](#formats) of the image. |
+| `dev.chalkos.image.contract` | The digest of the contract layer, `sha256:…`, which pins the contract. |
+| `dev.chalkos.image.name` | The image's name, `name` of `metadata.json`. |
+| `dev.chalkos.image.root-hash` | The root hash of the image's store, `rootHash` of `metadata.json`. |
+
+The contract artifact has the artifact type `application/vnd.chalkos.image.contract.v1`. Its config
+is the [header](#oci-artifact) of a node image, with the platform `container`, and its one layer is
+the contract tar, without `repart.d/`, because a container image lays out no disk:
+
+```json
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "artifactType": "application/vnd.chalkos.image.contract.v1",
+  "config": {
+    "mediaType": "application/vnd.chalkos.image.header.v1+json",
+    "digest": "sha256:77e1…",
+    "size": 231
+  },
+  "layers": [
+    {"mediaType": "application/vnd.chalkos.image.contract.v1.tar", "digest": "sha256:ab90…", "size": 391680}
+  ],
+  "subject": {
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "digest": "sha256:9f2c41d0a7e3b5c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+    "size": 9384
+  },
+  "annotations": {
+    "dev.chalkos.image.name": "router-container",
+    "dev.chalkos.image.root-hash": "0e3f96ab5f28e1c4d7b2a9f06c3e8d51b7a4f29c0e6d3b8a15f72c9e4d0b6a38"
+  }
+}
+```
+
+The runnable manifest pins its contract. The contract tar does not depend on the runnable image,
+so a build computes its digest first and writes it into the runnable manifest's
+`dev.chalkos.image.contract` annotation. A reader accepts only the referrer whose `subject` is the
+runnable manifest's digest and whose one contract layer has the pinned digest, checks the layer's
+bytes against that digest, and ignores every other referrer. The runnable manifest's digest
+therefore fixes the contract: a signature on that digest, or a reference that names it, covers the
+contract too. Whoever can push to the repository, or serves it as a mirror, can add referrers or
+rewrite the `sha256-<digest>` index, but cannot change the contract a reader accepts. The pinned
+contract must also describe the image the runnable manifest names: its header's root hash and its
+`metadata.json`'s name must match the `dev.chalkos.image.root-hash` and `dev.chalkos.image.name`
+annotations.
+
+A runnable image whose pinned contract is missing fails the read. chalkctl prints what to do on a
+line of its own:
+
+```console
+$ chalkctl validate
+chalkctl: the image lab-container of node n1: ghcr.io/example/lab-container@sha256:9f2c…: no chalkos referrer: no referrer of the artifact type application/vnd.chalkos.image.contract.v1 holds the contract layer sha256:ab90… its manifest pins
+chalkctl: push the container image's OCI layout with chalkbuild push, which pushes its contract with it, or name its build's image directory as the image's source
+```
+
+A mirror that serves the runnable image but not its contract, such as a pull-through cache that
+proxies no referrers, is passed over for the next source, as a mirror that answers 404 is.
+
+On GHCR the `sha256-<digest>` tag names an index of every manifest that refers to the image,
+cosign's signatures beside the contract:
+
+```json
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "manifests": [
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:6d5e…", "size": 1180,
+      "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:c07a7c1e5d3b…", "size": 1102,
+      "artifactType": "application/vnd.chalkos.image.contract.v1",
+      "annotations": {"dev.chalkos.image.name": "router-container", "dev.chalkos.image.root-hash": "0e3f96ab5f28…"}
+    }
+  ]
+}
+```
+
+The contract manifest has no tag of its own. A registry cleanup that deletes untagged manifests
+removes it, so keep the `sha256-*` tags and the manifests they name, as cosign's signatures need
+too. An OCI image layout of a container image, as
+[`chalkbuild pull --layout`](cli/chalkbuild_pull.md) writes it, names the runnable manifest first
+and the contract second in its `index.json`, and [`chalkbuild push`](cli/chalkbuild_push.md)
+pushes both by digest before it tags the runnable manifest.
+
 ## KubeVirt containerDisk { #container-disk }
 
 A containerDisk holds a KVM image's raw disk for KubeVirt, which boots a virtual machine from it
@@ -352,6 +482,9 @@ the same layer and the same manifest. The manifest's annotations are the image's
 | --- | --- |
 | `dev.chalkos.image.name` | The image's name, `name` of `metadata.json`. |
 | `dev.chalkos.image.root-hash` | The store's root hash, `rootHash` of `metadata.json` and of the OCI artifact's header. |
+
+A containerDisk carries no `dev.chalkos.image.format` annotation, so chalkctl and chalkbuild take
+it for a plain image of no [format](#formats).
 
 The disk holds the image as Nix builds it, without a Secure Boot signature:
 [`chalkbuild sign`](cli/chalkbuild_sign.md) signs image directories and OCI artifacts, and no

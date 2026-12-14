@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/spf13/pflag"
 
 	"github.com/chalkos-dev/chalkos/pkg/clientfile"
@@ -110,11 +109,12 @@ func (r Registry) Pull(ctx context.Context, ref, dir string, layout bool) (image
 	return imagepull.Directory(ctx, ref, dir, src)
 }
 
-// Push pushes img to ref and returns the reference of its manifest by digest.
-func (r Registry) Push(ctx context.Context, img v1.Image, ref string) (string, error) {
+// Push pushes the image's manifests to ref and returns the reference of its root manifest by
+// digest.
+func (r Registry) Push(ctx context.Context, ms *ociimage.Manifests, ref string) (string, error) {
 	src, err := r.Source(ref)
 	if err != nil {
 		return "", err
 	}
-	return ociimage.Push(ctx, img, ref, src)
+	return ociimage.Push(ctx, ms, ref, src)
 }

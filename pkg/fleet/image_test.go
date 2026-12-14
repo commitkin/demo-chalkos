@@ -136,6 +136,29 @@ func TestOCIImageReadOnce(t *testing.T) {
 	}
 }
 
+// TestOCIContainerImage resolves a container image in a registry: the reference names its
+// runnable image, and the read finds its contract as the runnable's referrer.
+func TestOCIContainerImage(t *testing.T) {
+	host := ocitest.Registry(t)
+	ref := host + "/lab/lab-container:v1"
+	ms := ocitest.ContainerImage(t, strings.Repeat("cd", 32))
+	pinned := ocitest.PushManifests(t, ms, ref)
+	dir := t.TempDir()
+	ociCluster(t, dir, ref, insecureRegistry(host))
+	nc, err := homelabCluster(t, dir).Node("w3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := nc.Resolve()
+	if err != nil || md.Platform != "container" || md.Name != "lab-container" || md.RootHash != ms.Header.RootHash {
+		t.Errorf("Resolve = %+v, %v", md, err)
+	}
+	a, err := nc.Artifact()
+	if err != nil || a.Format != ociimage.ContainerFormat || a.Header.Platform != "container" || a.Reference != pinned[0] || a.ContractReference != pinned[1] {
+		t.Errorf("Artifact = %+v, %v; want the container image %s with the contract %s", a, err, pinned[0], pinned[1])
+	}
+}
+
 // TestOCIImageReadFromSources reads an image through the sources Options.Sources gives, in place
 // of the documents': the registry is reached over plain HTTP, which no Registry document allows.
 func TestOCIImageReadFromSources(t *testing.T) {

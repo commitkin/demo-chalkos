@@ -42,10 +42,7 @@ func TestSignLayout(t *testing.T) {
 	if digest.String() == before {
 		t.Error("the signed layout has the unsigned manifest")
 	}
-	signed, err := ociimage.ReadLayout(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	signed := ocitest.ReadLayout(t, out).Root
 	if d, _ := signed.Digest(); d != digest {
 		t.Errorf("the signed layout names %s, SignLayout returned %s", d, digest)
 	}
@@ -65,10 +62,7 @@ func TestSignLayout(t *testing.T) {
 			t.Errorf("%s: %v", mt, err)
 		}
 	}
-	original, err := ociimage.ReadLayout(in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	original := ocitest.ReadLayout(t, in).Root
 	if d, _ := original.Digest(); d.String() != before {
 		t.Errorf("the input layout changed to %s", d)
 	}
@@ -94,10 +88,7 @@ func TestSignLayoutRefusesACorruptUKI(t *testing.T) {
 	dir := t.TempDir()
 	key, cert, _ := imagetest.Signer(t, dir, "db")
 	in, _ := unsignedLayout(t, dir)
-	img, err := ociimage.ReadLayout(in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	img := ocitest.ReadLayout(t, in).Root
 	l, err := ociimage.Layer(img, ociimage.UKIType)
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +125,20 @@ func TestSignLayoutNeedsANewDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := SignLayout(context.Background(), in, out, key, cert); err == nil || !strings.Contains(err.Error(), "exists") {
+		t.Errorf("SignLayout = %v", err)
+	}
+}
+
+// SignLayout refuses an image of the container format, naming it.
+func TestSignLayoutRefusesAContainerImage(t *testing.T) {
+	dir := t.TempDir()
+	key, cert, _ := imagetest.Signer(t, dir, "db")
+	in := filepath.Join(dir, "oci")
+	if _, err := ociimage.WriteLayout(context.Background(), ocitest.ContainerImage(t, strings.Repeat("cd", 32)), in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignLayout(context.Background(), in, filepath.Join(dir, "signed"), key, cert); err == nil ||
+		!strings.Contains(err.Error(), "holds an image of the container format; chalkbuild sign signs") {
 		t.Errorf("SignLayout = %v", err)
 	}
 }

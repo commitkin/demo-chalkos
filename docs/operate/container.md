@@ -159,6 +159,34 @@ spec:
 `images/lab-container` is the build's `result/image`, or a link to it. The address is where the
 container publishes chalkd's port on the host.
 
+### Name an image in a registry
+
+A container image published to a registry carries its contract as an OCI referrer of its runnable
+image, as [Container images in registries](../reference/image-layout.md#container-referrers)
+describes. One reference then serves both chalkctl and Docker: the `oci` source names the
+runnable image, and chalkctl finds the contract through it.
+
+```yaml title="chalkos.yaml"
+spec:
+  images:
+    lab-container:
+      source: {oci: ghcr.io/example/lab-container@sha256:9f2c41d0a7e3b5c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5}
+```
+
+The `docker run` line, or containerlab's `image`, then names the same reference in place of the
+local tag:
+
+```sh
+docker run -d --name n1 ... \
+  ghcr.io/example/lab-container@sha256:9f2c41d0a7e3b5c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5
+```
+
+Pin the image by digest in both places. chalkctl resolves a tag once per command and Docker
+resolves it at each pull, so a tag moved in between gives the container another image than the
+one `chalkctl node state` wrote the config slot for. The digest also fixes the contract chalkctl
+checks the config against, because the runnable manifest pins it. A shell or Makefile variable
+that writes the reference into both files keeps them in step.
+
 Every node's config holds a `SystemDisk`, a container node's too. A container has no disk of its
 own, so its `SystemDisk` names `/dev/null` and encrypts nothing. The container ignores it, and no
 config delivery touches a disk. The example image's `Motd` kind follows:

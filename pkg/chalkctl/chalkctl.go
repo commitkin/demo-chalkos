@@ -6,6 +6,7 @@ package chalkctl
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -246,7 +247,15 @@ func Execute(ctx context.Context, root *cobra.Command) int {
 	for _, w := range warnings(root) {
 		fmt.Fprintln(root.ErrOrStderr(), w)
 	}
-	return cli.Execute(ctx, root, cli.Options{Interruptible: true})
+	return cli.Execute(ctx, root, cli.Options{Interruptible: true, Hint: hint})
+}
+
+// hint is what an operator can do about err, which chalkctl prints after it.
+func hint(err error) string {
+	if errors.Is(err, ociimage.ErrNoReferrer) {
+		return "push the container image's OCI layout with chalkbuild push, which pushes its contract with it, or name its build's image directory as the image's source"
+	}
+	return ""
 }
 
 // poll is the time between two looks at the nodes' status.

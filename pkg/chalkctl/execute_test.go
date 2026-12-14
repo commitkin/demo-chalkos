@@ -2,11 +2,14 @@ package chalkctl
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/chalkos-dev/chalkos/pkg/cli/clitest"
+	"github.com/chalkos-dev/chalkos/pkg/ociimage"
 )
 
 // execute runs args as the chalkctl program does and returns its exit status.
@@ -147,4 +150,14 @@ func TestAddressValueName(t *testing.T) {
 // Every command is described for its help and the reference pages.
 func TestCommandsDescribed(t *testing.T) {
 	clitest.CheckDescribed(t, newCommand(&app{}))
+}
+
+// An image without the contract its manifest pins gets a hint at what to push.
+func TestHintAtTheContract(t *testing.T) {
+	if h := hint(fmt.Errorf("the image lab of node n1: %w", ociimage.ErrNoReferrer)); !strings.Contains(h, "chalkbuild push") {
+		t.Errorf("hint = %q", h)
+	}
+	if h := hint(errors.New("other")); h != "" {
+		t.Errorf("hint of another error = %q", h)
+	}
 }

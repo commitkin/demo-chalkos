@@ -27,12 +27,9 @@ func TestPushAndRead(t *testing.T) {
 	root := imagetest.WriteDir(t, in, nodeImage)
 	out := filepath.Join(dir, "out")
 	d := ocitest.Layout(t, in, out)
-	img, err := ociimage.ReadLayout(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ms := ocitest.ReadLayout(t, out)
 	host := ocitest.Registry(t)
-	pinned, err := ociimage.Push(ctx, img, host+"/chalkos/node-metal:v1", ocitest.Source(t, host+"/chalkos/node-metal:v1"))
+	pinned, err := ociimage.Push(ctx, ms, host+"/chalkos/node-metal:v1", ocitest.Source(t, host+"/chalkos/node-metal:v1"))
 	if want := host + "/chalkos/node-metal@" + d.String(); err != nil || pinned != want {
 		t.Fatalf("Push = %s, %v; want %s", pinned, err, want)
 	}
@@ -46,7 +43,7 @@ func TestPushAndRead(t *testing.T) {
 	if want, _ := ociimage.ReadContractDir(in); !reflect.DeepEqual(a.Contract, want) {
 		t.Errorf("contract = %+v, want %+v", a.Contract, want)
 	}
-	storeLayer, err := ociimage.Layer(img, ociimage.StoreType)
+	storeLayer, err := ociimage.Layer(ms.Root, ociimage.StoreType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,9 +88,11 @@ func TestReadRefuses(t *testing.T) {
 	other := ocitest.Header()
 	other.RootHash = strings.Repeat("cd", 32)
 	ocitest.Push(t, ocitest.Image(t, other, c), host+"/chalkos/other:v1")
+	ocitest.Push(t, ocitest.Plain(t), host+"/other/plain:v1")
 	for ref, want := range map[string]string{
 		host + "/other/ctr":        "no image reference with a registry and a tag or digest",
 		host + "/other/ctr:v1":     "it is no chalkos image",
+		host + "/other/plain:v1":   "it is no chalkos image: its manifest names no chalkos artifact type or dev.chalkos.image.format annotation",
 		host + "/other/idx:v1":     "not an image manifest",
 		host + "/other/none:v1":    "NAME_UNKNOWN",
 		host + "/chalkos/other:v1": `the contract layer's metadata.json names the root hash "abab`,
