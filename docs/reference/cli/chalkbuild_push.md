@@ -10,9 +10,11 @@ chalkbuild push <layout dir> <reference> [flags]
 ```
 
 Pushes the chalkos image of an OCI image layout, as chalkbuild oci, chalkbuild sign or chalkbuild
-pull --layout writes it, to a registry, and prints the reference of its manifest by digest,
+pull --layout writes it, to a registry, and prints the reference of its root manifest by digest,
 &lt;repository>@sha256:&lt;digest>, which cluster files name as the image's oci source. The reference to
-push to names its registry and a tag or a digest. Some registries, Quay among them, reject a
+push to names its registry and a tag or a digest. The push writes every manifest of the image by
+digest, the root first and then those that refer to it, such as a container image's contract,
+and the tag last, so the tag never names an image whose contract the registry lacks. Some registries, Quay among them, reject a
 manifest of an artifact type they do not recognize unless an operator allow-lists it; the
 registry's own documentation names the setting.
 

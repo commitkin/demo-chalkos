@@ -23,10 +23,14 @@ func SignLayout(ctx context.Context, in, out, key, cert string) (v1.Hash, error)
 	if err := atomicfile.CheckNew(out); err != nil {
 		return v1.Hash{}, err
 	}
-	img, err := ociimage.ReadLayout(in)
+	ms, err := ociimage.ReadLayout(ctx, in)
 	if err != nil {
 		return v1.Hash{}, err
 	}
+	if ms.Format != ociimage.DiskFormat {
+		return v1.Hash{}, fmt.Errorf("%s holds an image of the %s format; chalkbuild sign signs the UKI and boot loader of an image of the disk format", in, ms.Format.Name())
+	}
+	img := ms.Root
 	signer, err := secureboot.LoadSigner(key, cert)
 	if err != nil {
 		return v1.Hash{}, err
@@ -69,7 +73,11 @@ func SignLayout(ctx context.Context, in, out, key, cert string) (v1.Hash, error)
 	if err != nil {
 		return v1.Hash{}, err
 	}
-	return ociimage.WriteLayout(ctx, signedImg, out)
+	signedMs, err := ociimage.NewManifests(ctx, signedImg)
+	if err != nil {
+		return v1.Hash{}, err
+	}
+	return ociimage.WriteLayout(ctx, signedMs, out)
 }
 
 // extractLayer writes img's layer of the media type to a new file at path and fails unless it

@@ -124,8 +124,12 @@ func (t rooted) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // passable reports whether err says a source cannot serve the image, so a fetch tries the next
 // source: it could not be reached, the connection failed before a response, or it answered 401,
-// 403, 404, 429 or a 5xx status, as containerd passes over a host.
+// 403, 404, 429 or a 5xx status, as containerd passes over a host; or it serves a runnable image
+// but not its chalkos referrer, as a pull-through cache that proxies no referrers does.
 func passable(err error) bool {
+	if errors.Is(err, ErrNoReferrer) {
+		return true
+	}
 	if te, ok := errors.AsType[*transport.Error](err); ok {
 		c := te.StatusCode
 		return c == http.StatusUnauthorized || c == http.StatusForbidden || c == http.StatusNotFound ||

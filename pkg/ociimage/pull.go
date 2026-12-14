@@ -274,16 +274,23 @@ func (p *Pull) imageFrom(ctx context.Context, s source, use func(v1.Image) error
 	if err != nil {
 		return err
 	}
+	m, err := img.Manifest()
+	if err != nil {
+		return err
+	}
+	f, err := FormatOf(m)
+	if err != nil {
+		return err
+	}
+	if f != DiskFormat {
+		return fmt.Errorf("it is an image of the %s format; a node installs images of the disk format", f.Name())
+	}
 	h, err := ReadHeader(img)
 	if err != nil {
 		return err
 	}
 	if h != p.want {
 		return fmt.Errorf("its header describes %+v, but the image to install is %+v", h, p.want)
-	}
-	m, err := img.Manifest()
-	if err != nil {
-		return err
 	}
 	for _, part := range p.parts {
 		d, err := find(m, part.MediaType)
@@ -300,12 +307,16 @@ func (p *Pull) imageFrom(ctx context.Context, s source, use func(v1.Image) error
 	return use(img)
 }
 
-// Contract checks the image as the first read does and reads its contract layer, refusing
-// metadata.json of another image. Reads after it fetch the manifest no more.
+// Contract checks the image as the first read does and reads its contract layer as the disk
+// format reads it, refusing metadata.json of another image and a contract without repart
+// definitions. Reads after it fetch the manifest no more.
 func (p *Pull) Contract() (Contract, error) {
 	var c Contract
 	err := p.image(func(img v1.Image) (err error) {
-		c, _, err = contractOf(img, p.want)
+		ms, err := DiskFormat.Resolve(p.ctx, nil, img)
+		if err == nil {
+			c = ms.Contract
+		}
 		return err
 	})
 	if err != nil {

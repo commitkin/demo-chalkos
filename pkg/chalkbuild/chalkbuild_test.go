@@ -3,6 +3,7 @@ package chalkbuild
 import (
 	"bytes"
 	"context"
+	"io"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/chalkos-dev/chalkos/pkg/cli/clitest"
 	"github.com/chalkos-dev/chalkos/pkg/image/imagetest"
-	"github.com/chalkos-dev/chalkos/pkg/ociimage"
 	"github.com/chalkos-dev/chalkos/pkg/ociimage/ocitest"
 )
 
@@ -67,17 +67,11 @@ func TestOCISignAndPush(t *testing.T) {
 	if status, stdout, stderr := run("sign", "--key", key, "--cert", cert, layout, signed); status != 0 || !strings.HasPrefix(stdout, "signed "+signed+", manifest sha256:") {
 		t.Fatalf("sign = %d, stdout %q, stderr %q", status, stdout, stderr)
 	}
-	signedImg, err := ociimage.ReadLayout(signed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	signedImg := ocitest.ReadLayout(t, signed).Root
 	// The manifest carries metadata.json's annotations, and signing keeps them.
 	want := map[string]string{"org.opencontainers.image.revision": "abc123", "org.opencontainers.image.version": "v1"}
 	for name, dir := range map[string]string{"oci": layout, "sign": signed} {
-		img, err := ociimage.ReadLayout(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		img := ocitest.ReadLayout(t, dir).Root
 		m, err := img.Manifest()
 		if err != nil {
 			t.Fatal(err)
@@ -90,5 +84,21 @@ func TestOCISignAndPush(t *testing.T) {
 	host := ocitest.Registry(t)
 	if status, stdout, stderr := run("push", signed, host+"/chalkos/node-metal:v1"); status != 0 || stdout != host+"/chalkos/node-metal@"+d.String()+"\n" {
 		t.Errorf("push = %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+}
+
+// A pull of a container image whose registry lacks its contract tells how to push it.
+func TestPullHintsAtTheContract(t *testing.T) {
+	ms := ocitest.ContainerImage(t, strings.Repeat("cd", 32))
+	ref := ocitest.Registry(t) + "/x/lab-container:v1"
+	ocitest.PushImages(t, ref, ms.Root)
+	var stderr bytes.Buffer
+	root := NewCommand()
+	root.SetArgs([]string{"pull", ref, filepath.Join(t.TempDir(), "lab-container")})
+	root.SetOut(io.Discard)
+	root.SetErr(&stderr)
+	if status := Execute(context.Background(), root); status != 1 || !strings.Contains(stderr.String(), "no chalkos referrer") ||
+		!strings.HasSuffix(stderr.String(), "chalkbuild: push the container image's OCI layout with chalkbuild push, which pushes its contract with it\n") {
+		t.Errorf("pull = %d, stderr %q", status, stderr.String())
 	}
 }

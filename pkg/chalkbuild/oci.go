@@ -37,7 +37,11 @@ func writeOCI(ctx context.Context, stdout io.Writer, args []string) error {
 		return err
 	}
 	defer closeImage()
-	digest, err := ociimage.WriteLayout(ctx, img, args[1])
+	ms, err := ociimage.NewManifests(ctx, img)
+	if err != nil {
+		return err
+	}
+	digest, err := ociimage.WriteLayout(ctx, ms, args[1])
 	if err != nil {
 		return err
 	}
@@ -64,11 +68,11 @@ func pushCommand() *cobra.Command {
 // push pushes the image of the layout dir to ref and prints the pushed manifest's reference by
 // digest.
 func push(ctx context.Context, stdout io.Writer, reg Registry, dir, ref string) error {
-	img, err := ociimage.ReadLayout(dir)
+	ms, err := ociimage.ReadLayout(ctx, dir)
 	if err != nil {
 		return err
 	}
-	pinned, err := reg.Push(ctx, img, ref)
+	pinned, err := reg.Push(ctx, ms, ref)
 	if err != nil {
 		return err
 	}

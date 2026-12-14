@@ -100,15 +100,14 @@ func readFiles(dir, pattern string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// check refuses a contract without metadata.json, schemas or repart definitions.
+// check refuses a contract without metadata.json or schemas. A node image's contract also needs
+// repart definitions, which the disk format checks (see checkDefinitions).
 func (c Contract) check() error {
 	switch {
 	case len(c.Metadata) == 0:
 		return errors.New("the contract has no metadata.json")
 	case len(c.Schemas) == 0:
 		return errors.New("the contract has no schemas/*.json")
-	case len(c.Definitions) == 0:
-		return errors.New("the contract has no repart.d/*.conf")
 	}
 	return nil
 }
@@ -117,13 +116,7 @@ func (c Contract) check() error {
 // root when the contract has them, schemas/ and repart.d/ in name order, of regular files of mode 0644, owned by 0:0 and modified at the epoch,
 // so that the same contract always makes the same layer.
 func (c Contract) Tar() ([]byte, error) {
-	files := c.rootFiles()
-	for name, data := range c.Schemas {
-		files["schemas/"+name] = data
-	}
-	for name, data := range c.Definitions {
-		files["repart.d/"+name] = data
-	}
+	files := c.Files()
 	var buf bytes.Buffer
 	w := tar.NewWriter(&buf)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -139,6 +132,19 @@ func (c Contract) Tar() ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// Files are the contract's files by their path in its layer and in an image directory: the root
+// files, schemas/<name> and repart.d/<name>.
+func (c Contract) Files() map[string][]byte {
+	files := c.rootFiles()
+	for name, data := range c.Schemas {
+		files["schemas/"+name] = data
+	}
+	for name, data := range c.Definitions {
+		files["repart.d/"+name] = data
+	}
+	return files
 }
 
 // rootFiles are the files at the contract's root by name: metadata.json, and flavor-facts.json,
@@ -213,9 +219,10 @@ func ParseContract(r io.Reader) (Contract, error) {
 // ReadContract reads the contract layer of a chalkos image.
 //
 //   - It refuses a layer larger than a contract may be by its descriptor's size, before reading it.
-//   - It reads a smaller layer to its end before parsing it. go-containerregistry checks a remote
-//     blob's digest only at end of stream, and archive/tar stops at its end-of-archive marker, so
-//     parsing straight from the layer's reader would accept a layer tampered with in transit.
+//   - It reads a smaller layer to its end and checks it against its descriptor's digest and size
+//     before parsing it. go-containerregistry checks a remote blob's digest only at end of
+//     stream, an OCI layout's blob store checks none, and archive/tar stops at its end-of-archive
+//     marker, so parsing straight from the layer's reader would accept a tampered layer.
 func ReadContract(img v1.Image) (Contract, error) {
 	m, err := img.Manifest()
 	if err != nil {
@@ -245,6 +252,9 @@ func ReadContract(img v1.Image) (Contract, error) {
 	}
 	if int64(len(data)) > maxContract {
 		return Contract{}, fmt.Errorf("its contract layer is more than the %d bytes a contract may be", maxContract)
+	}
+	if err := checkBlobDigest(data, d.Digest, d.Size); err != nil {
+		return Contract{}, fmt.Errorf("its contract layer %w", err)
 	}
 	return ParseContract(bytes.NewReader(data))
 }

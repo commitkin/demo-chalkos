@@ -2,7 +2,8 @@
 // directory: an image directory as nix build makes it, which everything that reads one accepts,
 // or the OCI layout the registry serves, whose manifest keeps its digest. A pull checks the image
 // as a node does: its header against its manifest and contract, every part against its digest
-// and the store against its hash tree.
+// and the store against its hash tree. What a pull writes for an image depends on its format;
+// formats names each.
 package imagepull
 
 import (
@@ -12,8 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	"github.com/chalkos-dev/chalkos/pkg/atomicfile"
 	"github.com/chalkos-dev/chalkos/pkg/ociimage"
@@ -29,33 +28,43 @@ type Pulled struct {
 }
 
 // Directory pulls the image ref names, by tag or by digest, into dir as an image directory: the
-// raw disk image with repart-output.json, metadata.json, schemas/, repart.d/ and facts/. The tag
-// is resolved once, and every fetch after it names the digest.
+// raw disk image with repart-output.json and every file of the contract: metadata.json, schemas/,
+// repart.d/ and the optional files at its root. The tag is resolved once, and every fetch after
+// it names the digest.
 //
 // dir must not exist, be empty, or hold the same image already: a directory ociimage.FromDirectory
 // reads as the image of the same manifest digest, which the pull leaves as it is. dir appears only
 // once the whole image is written and checked. Every fetch goes through src.
 func Directory(ctx context.Context, ref, dir string, src ociimage.Source) (Pulled, error) {
-	return pull(ctx, ref, dir, src, directoryDigest, writeDirectory)
+	return pull(ctx, ref, dir, src, false)
 }
 
-// Layout pulls the image ref names, by tag or by digest, into dir as the OCI image layout of the
-// manifest the registry serves, byte for byte, so that pushing the layout keeps its digest. dir
+// Layout pulls the image ref names, by tag or by digest, into dir as the OCI image layout of every
+// manifest of the image's format, as the registry serves them, byte for byte, so that pushing the
+// layout keeps their digests. dir
 // must not exist, be empty, or hold the layout of the same digest already, as Directory's dir.
 func Layout(ctx context.Context, ref, dir string, src ociimage.Source) (Pulled, error) {
-	return pull(ctx, ref, dir, src, layoutDigest, writeLayout)
+	return pull(ctx, ref, dir, src, true)
 }
 
-// pull reads ref's header and contract, refuses a dir that holds another image, as held reads
-// its digest, and writes dir with write unless it holds the image already.
-func pull(ctx context.Context, ref, dir string, src ociimage.Source, held func(ctx context.Context, dir string) (v1.Hash, error), write func(ctx context.Context, tmp string, a *ociimage.Artifact, src ociimage.Source) error) (Pulled, error) {
+// pull reads ref's image, refuses a dir that holds another image, and writes dir unless it holds
+// the image already: as an image directory, or with layout as the OCI layout, both as the row of
+// the image's format in formats says.
+func pull(ctx context.Context, ref, dir string, src ociimage.Source, layout bool) (Pulled, error) {
 	a, err := ociimage.Read(ctx, ref, []ociimage.Source{src})
 	if err != nil {
 		return Pulled{}, fmt.Errorf("pull %s: %w", ref, err)
 	}
+	f, err := formatOf(a.Format)
+	if err != nil {
+		return Pulled{}, fmt.Errorf("pull %s: %w", ref, err)
+	}
+	identity, write := f.directoryIdentity, f.writeDirectory
+	if layout {
+		identity, write = layoutIdentity, f.writeLayout
+	}
 	p := Pulled{Reference: a.Reference, Header: a.Header}
-	_, digest, _ := strings.Cut(a.Reference, "@")
-	if p.Present, err = holds(ctx, dir, digest, held); err != nil || p.Present {
+	if p.Present, err = holds(ctx, dir, a, identity); err != nil || p.Present {
 		return p, err
 	}
 	if err := atomicfile.NewDir(dir, func(tmp string) error { return write(ctx, tmp, a, src) }); err != nil {
@@ -64,9 +73,9 @@ func pull(ctx context.Context, ref, dir string, src ociimage.Source, held func(c
 	return p, nil
 }
 
-// holds reports whether dir holds the image of the digest already. It removes an empty dir, for
-// the pull to write it anew, and refuses a dir that holds anything else.
-func holds(ctx context.Context, dir, digest string, held func(ctx context.Context, dir string) (v1.Hash, error)) (bool, error) {
+// holds reports whether dir holds a's image already, as identity compares them. It removes an
+// empty dir, for the pull to write it anew, and refuses a dir that holds anything else.
+func holds(ctx context.Context, dir string, a *ociimage.Artifact, identity func(ctx context.Context, dir string, a *ociimage.Artifact) (string, string, error)) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -76,32 +85,40 @@ func holds(ctx context.Context, dir, digest string, held func(ctx context.Contex
 	case len(entries) == 0:
 		return false, os.Remove(dir)
 	}
-	got, err := held(ctx, dir)
+	got, want, err := identity(ctx, dir, a)
 	if err != nil {
-		return false, fmt.Errorf("%s is not empty and holds no image to compare with %s, so the pull leaves it alone: %w", dir, digest, err)
+		return false, fmt.Errorf("%s is not empty and holds no image to compare with %s, so the pull leaves it alone: %w", dir, digestOf(a.Reference), err)
 	}
-	if got.String() != digest {
-		return false, fmt.Errorf("%s holds the image %s, not %s; pull into a new or empty directory", dir, got, digest)
+	if got != want {
+		return false, fmt.Errorf("%s holds the image %s, not %s; pull into a new or empty directory", dir, got, want)
 	}
 	return true, nil
 }
 
-// layoutDigest is the manifest digest of the OCI layout at dir.
-func layoutDigest(_ context.Context, dir string) (v1.Hash, error) {
-	img, err := ociimage.ReadLayout(dir)
+// layoutIdentity is the root manifest digest of the OCI layout at dir, and a's.
+func layoutIdentity(ctx context.Context, dir string, a *ociimage.Artifact) (string, string, error) {
+	ms, err := ociimage.ReadLayout(ctx, dir)
 	if err != nil {
-		return v1.Hash{}, err
+		return "", "", err
 	}
-	return img.Digest()
+	d, err := ms.Root.Digest()
+	return d.String(), digestOf(a.Reference), err
 }
 
-// directoryDigest is the manifest digest of the image of the image directory dir, as chalkbuild
-// oci would write it.
-func directoryDigest(ctx context.Context, dir string) (v1.Hash, error) {
+// diskIdentity is the manifest digest of the image of the image directory dir, as chalkbuild oci
+// would write it, and a's.
+func diskIdentity(ctx context.Context, dir string, a *ociimage.Artifact) (string, string, error) {
 	img, closeImage, err := ociimage.FromDirectory(ctx, dir)
 	if err != nil {
-		return v1.Hash{}, err
+		return "", "", err
 	}
 	defer closeImage()
-	return img.Digest()
+	d, err := img.Digest()
+	return d.String(), digestOf(a.Reference), err
+}
+
+// digestOf is the digest of a repository@sha256:… reference.
+func digestOf(ref string) string {
+	_, d, _ := strings.Cut(ref, "@")
+	return d
 }

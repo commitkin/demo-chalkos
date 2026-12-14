@@ -66,3 +66,12 @@ func TestDirectoryContract(t *testing.T) {
 		t.Fatalf("DirectoryContract = %+v, %v", c, err)
 	}
 }
+
+// RegistryImageHeader refuses an image of the container format, naming it: a node installs
+// images of the disk format alone.
+func TestRegistryImageHeaderRefusesAContainerImage(t *testing.T) {
+	a := &ociimage.Artifact{Format: ociimage.ContainerFormat, Reference: "r.io/x@sha256:00", Header: ociimage.Header{RootHash: strings.Repeat("cd", 32)}}
+	if _, err := sdk.RegistryImageHeader(a, true); err == nil || !strings.Contains(err.Error(), "it is an image of the container format; a node installs images of the disk format") {
+		t.Errorf("RegistryImageHeader = %v", err)
+	}
+}
