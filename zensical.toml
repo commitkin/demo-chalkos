@@ -1,0 +1,343 @@
+# The chalkos documentation site, built with Zensical: nix build .#docs builds it, nix run
+# .#docs-serve serves it while it is edited.
+[project]
+site_name = "chalkos"
+site_description = "A toolkit that builds API-driven, immutable Linux distributions from NixOS modules, with Secure Boot, a TPM and A/B upgrades"
+site_url = "https://chalkos.dev/"
+repo_url = "https://github.com/chalkos-dev/chalkos"
+repo_name = "chalkos-dev/chalkos"
+docs_dir = "docs"
+site_dir = "site"
+# Files the pages include, which the site does not publish as pages of their own, and the READMEs
+# of the slide decks, which the repository shows. The decks themselves are copied as they are.
+exclude_docs = """
+includes/
+slides/**/README.md
+"""
+nav = [
+  { "Home" = "index.md" },
+  { "Get started" = [
+    { "Get started" = "get-started/index.md" },
+    { "What is chalkos" = "get-started/what-is-chalkos.md" },
+    { "Quick start" = "get-started/quick-start.md" },
+    { "Before you install" = [
+      { "Requirements" = "get-started/requirements.md" },
+      { "Decisions" = "get-started/decisions.md" },
+      { "Releases" = "get-started/releases.md" },
+      { "Security policy" = "get-started/security.md" },
+    ] },
+  ] },
+  { "Operate" = [
+    { "Overview" = "operate/index.md" },
+    { "Set up" = [
+      { "Workstation" = "operate/workstation.md" },
+      { "Cluster files" = "operate/cluster-files.md" },
+      { "Contexts" = "operate/contexts.md" },
+      { "Node config" = "operate/node-config.md" },
+      { "Install a node" = "operate/install.md" },
+      { "Install in a VM" = "operate/install-vm.md" },
+      { "Run in a container" = "operate/container.md" },
+      { "Secure Boot keys" = "operate/secure-boot.md" },
+    ] },
+    { "Day 2" = [
+      { "Change config" = "operate/change-config.md" },
+      { "Add and remove nodes" = "operate/add-remove-nodes.md" },
+      { "Upgrade nodes" = "operate/upgrade.md" },
+      { "Storage volumes" = "operate/storage-volumes.md" },
+      { "Registries and mirrors" = "operate/registries.md" },
+      { "Recurring tasks" = "operate/recurring-tasks.md" },
+    ] },
+    { "Keys and trust" = [
+      { "Secrets file" = "operate/secrets.md" },
+      { "Client files" = "operate/client-files.md" },
+      { "Bootstrap CA" = "operate/bootstrap-ca.md" },
+      { "Rotations" = "operate/rotations.md" },
+      { "Revocation" = "operate/revocation.md" },
+    ] },
+    { "Runs and operations" = [
+      { "Runs and the run lock" = "operate/runs.md" },
+      { "Flavor operations" = "operate/operations.md" },
+    ] },
+    { "Diagnose and recover" = [
+      { "Status and logs" = "operate/status-and-logs.md" },
+      { "Node console" = "operate/console.md" },
+      { "Recover a node" = "operate/recover-node.md" },
+      { "Troubleshooting" = "operate/troubleshooting.md" },
+    ] },
+  ] },
+  { "Build" = [
+    { "Overview" = "build/index.md" },
+    { "Images" = [
+      { "First image" = "build/first-image.md" },
+      { "Images and platforms" = "build/images-and-platforms.md" },
+      { "Add software" = "build/add-software.md" },
+      { "Shell-free images" = "build/shell-free.md" },
+    ] },
+    { "Labs" = [
+      { "Upgrade a lab" = "build/upgrade-the-lab.md" },
+      { "Labs of several clusters" = "build/labs-of-several-clusters.md" },
+    ] },
+    { "Extensions" = [
+      { "First extension" = "build/first-extension.md" },
+      { "Develop an extension" = "build/develop-an-extension.md" },
+      { "Declare a kind" = "build/declare-a-kind.md" },
+      { "Read config" = "build/read-config.md" },
+      { "Render config" = "build/render-config.md" },
+      { "React to changes" = "build/react-to-changes.md" },
+      { "Pass secrets" = "build/pass-secrets.md" },
+      { "Validate with a program" = "build/validate-config.md" },
+      { "Rules and facts" = "build/guard-changes.md" },
+      { "Change a kind" = "build/change-a-kind.md" },
+      { "Add a diagnostic" = "build/add-a-diagnostic.md" },
+      { "Test an extension" = "build/test-an-extension.md" },
+    ] },
+    { "Flavors" = [
+      { "Write a hook" = "build/write-a-hook.md" },
+      { "Orchestrate a flavor" = "build/orchestrate-a-flavor.md" },
+      { "Materials" = "build/materials.md" },
+      { "Rotations in a flavor" = "build/flavor-rotations.md" },
+      { "Flavor repositories" = "build/write-a-flavor.md" },
+    ] },
+    { "Ship" = [
+      { "Customise the installer" = "build/customise-installer.md" },
+      { "Sign images" = "build/sign-images.md" },
+      { "Publish images" = "build/publish-images.md" },
+      { "Release your images" = "build/release-your-images.md" },
+      { "Test and roll out" = "build/test-and-roll-out.md" },
+    ] },
+  ] },
+  { "How chalkos works" = [
+    { "Overview" = "how-it-works/index.md" },
+    { "The node OS" = [
+      { "How a node works" = "how-it-works/node/overview.md" },
+      { "Architecture" = "how-it-works/node/architecture.md" },
+      { "The image" = "how-it-works/node/image.md" },
+      { "Boot and rollback" = "how-it-works/node/boot-and-rollback.md" },
+      { "Config" = "how-it-works/node/config.md" },
+      { "Config pipeline" = "how-it-works/node/config-pipeline.md" },
+      { "Storage" = "how-it-works/node/storage.md" },
+      { "Networking" = "how-it-works/node/networking.md" },
+      { "Chain of trust" = "how-it-works/node/trust.md" },
+      { "Security model" = "how-it-works/node/security.md" },
+      { "Certificates" = "how-it-works/node/certificates.md" },
+      { "Upgrades" = "how-it-works/node/upgrades.md" },
+    ] },
+  ] },
+  { "Reference" = [
+    { "Overview" = "reference/index.md" },
+    { "Cheat sheet" = "reference/cheat-sheet.md" },
+    # The commands' pages, which nix run .#docgen writes from their help.
+    # BEGIN docgen cli
+    { "Command line" = [
+      "reference/cli/index.md",
+      { "chalkctl" = [
+        { "Overview" = "reference/cli/chalkctl.md" },
+        { "apply" = "reference/cli/chalkctl_apply.md" },
+        { "client" = [
+          { "Overview" = "reference/cli/chalkctl_client.md" },
+          { "new" = "reference/cli/chalkctl_client_new.md" },
+        ] },
+        { "cluster" = [
+          { "Overview" = "reference/cli/chalkctl_cluster.md" },
+          { "export" = "reference/cli/chalkctl_cluster_export.md" },
+          { "import" = "reference/cli/chalkctl_cluster_import.md" },
+        ] },
+        { "completion" = "reference/cli/chalkctl_completion.md" },
+        { "config" = [
+          { "Overview" = "reference/cli/chalkctl_config.md" },
+          { "apply" = "reference/cli/chalkctl_config_apply.md" },
+          { "confirm" = "reference/cli/chalkctl_config_confirm.md" },
+          { "discard" = "reference/cli/chalkctl_config_discard.md" },
+          { "rollback" = "reference/cli/chalkctl_config_rollback.md" },
+        ] },
+        { "context" = [
+          { "Overview" = "reference/cli/chalkctl_context.md" },
+          { "current" = "reference/cli/chalkctl_context_current.md" },
+          { "delete" = "reference/cli/chalkctl_context_delete.md" },
+          { "list" = "reference/cli/chalkctl_context_list.md" },
+          { "set" = "reference/cli/chalkctl_context_set.md" },
+          { "show" = "reference/cli/chalkctl_context_show.md" },
+          { "use" = "reference/cli/chalkctl_context_use.md" },
+        ] },
+        { "disks" = "reference/cli/chalkctl_disks.md" },
+        { "gen" = [
+          { "Overview" = "reference/cli/chalkctl_gen.md" },
+          { "secrets" = "reference/cli/chalkctl_gen_secrets.md" },
+        ] },
+        { "install" = "reference/cli/chalkctl_install.md" },
+        { "logs" = "reference/cli/chalkctl_logs.md" },
+        { "node" = [
+          { "Overview" = "reference/cli/chalkctl_node.md" },
+          { "activate" = "reference/cli/chalkctl_node_activate.md" },
+          { "certificate" = "reference/cli/chalkctl_node_certificate.md" },
+          { "diag" = "reference/cli/chalkctl_node_diag.md" },
+          { "hook" = "reference/cli/chalkctl_node_hook.md" },
+          { "prune-revoked" = "reference/cli/chalkctl_node_prune-revoked.md" },
+          { "reboot" = "reference/cli/chalkctl_node_reboot.md" },
+          { "remove" = "reference/cli/chalkctl_node_remove.md" },
+          { "renew" = "reference/cli/chalkctl_node_renew.md" },
+          { "revoke" = "reference/cli/chalkctl_node_revoke.md" },
+          { "state" = "reference/cli/chalkctl_node_state.md" },
+          { "unrevoke" = "reference/cli/chalkctl_node_unrevoke.md" },
+        ] },
+        { "recovery-key" = "reference/cli/chalkctl_recovery-key.md" },
+        { "rotate" = "reference/cli/chalkctl_rotate.md" },
+        { "run" = "reference/cli/chalkctl_run.md" },
+        { "runs" = [
+          { "Overview" = "reference/cli/chalkctl_runs.md" },
+          { "describe" = "reference/cli/chalkctl_runs_describe.md" },
+          { "forget" = "reference/cli/chalkctl_runs_forget.md" },
+          { "outputs" = "reference/cli/chalkctl_runs_outputs.md" },
+        ] },
+        { "secrets" = [
+          { "Overview" = "reference/cli/chalkctl_secrets.md" },
+          { "prune" = "reference/cli/chalkctl_secrets_prune.md" },
+          { "sync" = "reference/cli/chalkctl_secrets_sync.md" },
+        ] },
+        { "secureboot" = [
+          { "Overview" = "reference/cli/chalkctl_secureboot.md" },
+          { "enroll" = "reference/cli/chalkctl_secureboot_enroll.md" },
+          { "new" = "reference/cli/chalkctl_secureboot_new.md" },
+        ] },
+        { "status" = "reference/cli/chalkctl_status.md" },
+        { "storage" = [
+          { "Overview" = "reference/cli/chalkctl_storage.md" },
+          { "reset" = "reference/cli/chalkctl_storage_reset.md" },
+        ] },
+        { "upgrade" = "reference/cli/chalkctl_upgrade.md" },
+        { "validate" = "reference/cli/chalkctl_validate.md" },
+        { "version" = "reference/cli/chalkctl_version.md" },
+      ] },
+      { "chalklab" = [
+        { "Overview" = "reference/cli/chalklab.md" },
+        { "completion" = "reference/cli/chalklab_completion.md" },
+        { "console" = "reference/cli/chalklab_console.md" },
+        { "create" = "reference/cli/chalklab_create.md" },
+        { "destroy" = "reference/cli/chalklab_destroy.md" },
+        { "sign" = "reference/cli/chalklab_sign.md" },
+        { "start" = "reference/cli/chalklab_start.md" },
+        { "status" = "reference/cli/chalklab_status.md" },
+      ] },
+      { "chalkbuild" = [
+        { "Overview" = "reference/cli/chalkbuild.md" },
+        { "bootstrap-ca" = [
+          { "Overview" = "reference/cli/chalkbuild_bootstrap-ca.md" },
+          { "client" = "reference/cli/chalkbuild_bootstrap-ca_client.md" },
+          { "new" = "reference/cli/chalkbuild_bootstrap-ca_new.md" },
+        ] },
+        { "completion" = "reference/cli/chalkbuild_completion.md" },
+        { "copy" = "reference/cli/chalkbuild_copy.md" },
+        { "oci" = "reference/cli/chalkbuild_oci.md" },
+        { "pull" = "reference/cli/chalkbuild_pull.md" },
+        { "push" = "reference/cli/chalkbuild_push.md" },
+        { "sign" = "reference/cli/chalkbuild_sign.md" },
+        { "version" = "reference/cli/chalkbuild_version.md" },
+      ] },
+      { "chalkcfg" = [
+        { "Overview" = "reference/cli/chalkcfg.md" },
+        { "get" = "reference/cli/chalkcfg_get.md" },
+      ] },
+    ] },
+    # END docgen cli
+    { "Config" = [
+      { "Config kinds" = "reference/kinds.md" },
+      { "Cluster files" = "reference/cluster-files.md" },
+      { "Built-ins" = "reference/builtins.md" },
+    ] },
+    { "Images" = [
+      { "mkImages" = "reference/mkimages.md" },
+      { "Image options" = "reference/image-options.md" },
+      { "Extension API" = "reference/extension-api.md" },
+      { "Orchestration descriptor" = "reference/orchestration.md" },
+      { "Extension runtime" = "reference/extension-runtime.md" },
+      { "Simulation files" = "reference/simulation.md" },
+      { "Image layout" = "reference/image-layout.md" },
+      { "Boot files" = "reference/boot.md" },
+      { "os-release" = "reference/os-release.md" },
+    ] },
+    { "Node" = [
+      { "Node API" = "reference/api.md" },
+      { "Roles and credentials" = "reference/access.md" },
+      { "Certificate lifetimes" = "reference/certificates.md" },
+      { "Ports and firewall" = "reference/ports-and-firewall.md" },
+    ] },
+    { "Glossary" = "reference/glossary.md" },
+  ] },
+  { "Contribute" = [
+    { "Overview" = "contribute/index.md" },
+    { "Start" = [
+      { "Development" = "contribute/development.md" },
+      { "Common changes" = "contribute/common-changes.md" },
+      { "Conventions" = "contribute/conventions.md" },
+      { "Testing" = "contribute/testing.md" },
+    ] },
+    { "Maintain" = [
+      { "CI" = "contribute/ci.md" },
+      { "Releasing" = "contribute/releasing.md" },
+      { "Dependencies" = "contribute/dependencies.md" },
+    ] },
+    { "Code" = [
+      { "Code architecture" = "contribute/architecture.md" },
+      { "Packages" = "contribute/packages.md" },
+      { "Internals" = [
+        { "Overview" = "contribute/internals/index.md" },
+        { "Node API" = "contribute/internals/node-api.md" },
+        { "Flavors" = "contribute/internals/flavors.md" },
+        { "Redaction" = "contribute/internals/redaction.md" },
+        { "Sandbox" = "contribute/internals/sandbox.md" },
+        { "Install" = "contribute/internals/install.md" },
+        { "Staging in code" = "contribute/internals/staging.md" },
+        { "Partition matching" = "contribute/internals/storage-matching.md" },
+      ] },
+      { "Nix" = "contribute/nix.md" },
+    ] },
+    { "Docs" = [
+      { "Writing docs" = "contribute/writing-docs.md" },
+      { "Style" = "contribute/style.md" },
+      { "Slides" = "contribute/slides.md" },
+    ] },
+    { "Roadmap" = "contribute/roadmap.md" },
+  ] },
+]
+
+# chalkos.lib.docs.theme, the theme of every chalkos site, which sets the logo, the palette, the
+# features and the header's switcher between the sites; mkSite and docs-serve place it here.
+[project.theme]
+custom_dir = "chalkos-theme"
+
+# Zensical's default Markdown extensions, which setting any replaces, and snippets, which append
+# the glossary's terms as abbreviations to every page: nix run .#docgen writes them to
+# docs/includes/abbreviations.md from docs/reference/glossary.md. Snippets also include the sections of
+# the examples' extensions that pages show, without the indentation they have in their file.
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.arithmatex.generic = true
+pymdownx.betterem = {}
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+pymdownx.snippets.auto_append = ["docs/includes/abbreviations.md"]
+pymdownx.snippets.check_paths = true
+pymdownx.snippets.dedent_subsections = true
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true
+pymdownx.tilde = {}

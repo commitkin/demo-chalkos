@@ -1,0 +1,1709 @@
+syntax = "proto3";
+
+// The API of chalkd, the agent on every chalkos node and on the installer. chalkd serves it on
+// TCP port 50000 over TLS, whose client is chalkctl, and to the console on the machine's screen
+// through a local socket.
+package chalkos.node.v1;
+
+option go_package = "github.com/chalkos-dev/chalkos/pkg/api/node/v1;nodev1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+
+// NodeService is the API chalkd serves on each node. Each method's comment names the modes it is
+// available in, maintenance mode, normal mode or both, and the least role a client certificate
+// needs to call it: reader, operator or admin, where each role may call what the roles before it
+// may. A flavor's program may serve an API of its own beside it.
+//
+// chalkd also serves the API to the console on the machine's screen, through the socket
+// /run/chalkd/console.sock, which root alone reaches, without TLS. The console holds no
+// certificate; each method's comment says whether the console may call it, and chalkd refuses it
+// PERMISSION_DENIED otherwise. The console's actions are refused while the image turns them off
+// with chalkos.console.actions.enable.
+//
+// Calls that change a node in normal mode carry a fencing token in the chalkos-fence header, as
+// "lab/43": the cluster an executor runs and the token's generation, higher being newer, with the
+// executor in the chalkos-executor header. The node keeps the newest token it accepted on STATE and
+// refuses older tokens with the reason chalkos.dev/STALE_FENCE, and, once it holds one, calls
+// without a token with chalkos.dev/FENCE_REQUIRED. A token equal to the node's passes only from the
+// executor the node stored with it: from another executor, or from a call without the
+// chalkos-executor header, it is refused with chalkos.dev/STALE_FENCE too, so two executors that
+// took the same generation do not both run. A newer token is stored before the call runs. An
+// ApplyConfig dry run changes nothing and is not fenced.
+// Only generations order tokens: the cluster is kept for messages, and a newer token of another
+// cluster replaces it. A call's token is checked when the call is admitted and again before the
+// call changes anything, as a newer token may arrive while it waits for another change to end;
+// once it has begun changing the node it finishes. An Upgrade is checked again before it
+// activates the image it wrote, which stays staged when refused then.
+// Fenced: ApplyConfig, ConfirmConfig, RollbackConfig, ResetVolume, Reboot, Shutdown, Upgrade,
+// ActivateImage, RollbackImage and Fence, and the flavor services' calls that change the cluster,
+// as each says. Reads are never fenced, nor are maintenance mode's calls and the console's.
+service NodeService {
+  // Info describes the node and the agent. Available in maintenance and normal mode to readers.
+  // The console may call it.
+  rpc Info(InfoRequest) returns (InfoResponse);
+  // Disks lists the node's disks and their partitions. Available in maintenance and normal mode to
+  // readers. The console may call it.
+  rpc Disks(DisksRequest) returns (DisksResponse);
+  // Contract returns the config contract of the image the node runs: its name and the platform it
+  // was built for, its flavor, the schemas of the config kinds it accepts and its flavor's facts,
+  // which chalkctl checks config against before it delivers
+  // it. The installer refuses it: config is for the image it installs, whose contract comes with
+  // that image. Available in maintenance and normal mode to readers. The console may call it.
+  rpc Contract(ContractRequest) returns (ContractResponse);
+  // Install turns a node in maintenance mode into an installed node and reboots it. The first
+  // message carries the header; when the node is the installer, the image's store data, hash
+  // tree, UKI and boot loader follow as chunks, unless the header's source names an image in a
+  // registry, which the installer pulls. The installer has the image's own checker check the
+  // config once the image's store is on the target disk, before it writes STATE or the boot
+  // loader; a refusal fails the precondition and leaves a target that boots nothing. In place,
+  // a header with a source names an image the node pulls and writes into its inactive slot; that
+  // image's checker checks the config there, and the image boots next once STATE is written,
+  // before the node counts as installed. When that image's first boot is never found healthy,
+  // the node falls back to the image it booted from, installed but without a config slot for
+  // it; RollbackImage, an Upgrade that carries config or a new machine recovers it. A power loss
+  // after the activation and before the node counts as installed boots the pulled image in
+  // maintenance mode, where the same Install repeated finishes the install. An install that did
+  // not finish continues when run again, from either. Available in maintenance mode to admins.
+  rpc Install(stream InstallRequest) returns (InstallResponse);
+  // ApplyConfig replaces the config of an installed node, or delivers it its materials, a node
+  // certificate or cluster CAs. Destructive storage changes are
+  // refused; additive ones are applied live. With try, the config is on trial: the node rolls it
+  // back by itself, as RollbackConfig does, unless ConfirmConfig confirms it in time. While a
+  // config is on trial, the node refuses every ApplyConfig, an Upgrade and a RollbackImage with
+  // FAILED_PRECONDITION. A trial whose node runs the config from before it again, as after a
+  // rollback at the deadline that failed after it wrote the config, is finished first, by a
+  // delivery of that config, and the change goes ahead; while an Upgrade, a RollbackImage or the
+  // rollback at a trial's deadline holds the lock that delivery needs, the change is refused with
+  // ABORTED. A trial whose node runs neither config ends, and the change goes ahead. A trial
+  // record the node cannot read refuses the change with FAILED_PRECONDITION and the reason
+  // chalkos.dev/TRIAL_RECORD_UNREADABLE until RollbackConfig removes it.
+  // Config for the running image goes to the image staged in the inactive slot too, or replaces
+  // the pending config, as ApplyConfigRequest.config describes. Available in normal mode to
+  // admins.
+  rpc ApplyConfig(ApplyConfigRequest) returns (ApplyConfigResponse);
+  // GetConfig returns the config a slot keeps, the running image's, its previous one or the staged
+  // image's, as it was delivered, with secret values replaced by their hashes. Available in normal
+  // mode to admins.
+  rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
+  // ResetVolume wipes one volume and creates it again as the delivered config defines it. It
+  // refuses VAR, a volume the config no longer has and a volume the config moves to another
+  // disk. Available in normal mode to admins.
+  rpc ResetVolume(ResetVolumeRequest) returns (ResetVolumeResponse);
+  // Status reports the state of an installed node: its config versions, storage, failed units,
+  // certificates, trust, clock, boot and outputs; each flavor's own state is its service's Status.
+  // A section the node cannot read is left empty and named in StatusResponse.errors, and the others
+  // answer all the same. Available in normal mode to readers. The console may call it.
+  rpc Status(StatusRequest) returns (StatusResponse);
+  // Logs streams the journal of the current boot, or of one unit in it. Available in maintenance
+  // and normal mode to readers. The console may call it.
+  rpc Logs(LogsRequest) returns (stream LogsResponse);
+  // Reboot reboots the node once the response is sent and no change of the node runs, unless
+  // forced. Available in maintenance and normal mode to operators. The console may call it while
+  // the image allows the console's actions.
+  rpc Reboot(RebootRequest) returns (RebootResponse);
+  // Upgrade installs a new image into the node's inactive slot and stages it there, then activates
+  // it as ActivateImage does, so it boots next, counting the image's boot tries until a boot is
+  // found healthy, and reboots the node when asked to. With the header's stage_only it stops once
+  // the image is staged. The first message carries the header; the store, its hash tree and the
+  // UKI follow as chunks, unless the header's source names an image in a registry, which the node
+  // pulls. Available in normal mode to operators. Delivering config or a fallback secret with the
+  // upgrade needs the admin role, as ApplyConfig does; without them the node gives the image its
+  // pending config, else carries the running image's config over. The node checks that the image
+  // is of its platform, and, once the store is written and before the image is staged, that the
+  // image's own checker accepts the config it keeps for the image. It does not check that the
+  // image is one to trust: without Secure Boot, an operator can run any image as root, with STATE
+  // and VAR unsealed, as their keys are sealed to PCR 7 alone. Secure Boot is what limits upgrades
+  // to images signed for db. An image or config the node refuses answers FAILED_PRECONDITION, and a
+  // failure of the node, such as a full ESP, INTERNAL.
+  rpc Upgrade(stream UpgradeRequest) returns (UpgradeResponse);
+  // ActivateImage makes the image staged in the node's inactive slot boot next: it gives the
+  // image's UKI its boot entry's name, one generation above the others, with the tries the UKI
+  // asks for, so boot counting falls back to the running image should its boots fail. It checks
+  // the UKI again as an upgrade checks a new one, as the firmware's db may have changed since,
+  // and runs no check of the config: the image's own checker passed its config slot before the
+  // image was staged. It answers already_active while the image boots next, and
+  // already_installed while the node runs it, so a request sent twice activates once. It is
+  // refused with FAILED_PRECONDITION when no image is staged, when the staged image has another
+  // root hash, and when STATE keeps no config slot of the image. An activation that fails leaves
+  // the UKI under its staged name, and the node keeps booting the running image. Available in
+  // normal mode to operators.
+  rpc ActivateImage(ActivateImageRequest) returns (ActivateImageResponse);
+  // DeactivateImage undoes ActivateImage: the image staged in the inactive slot no longer boots
+  // next, its UKI back under its staged name, so the node boots the running image again. It
+  // answers already_inactive while the staged image does not boot next. It is refused with
+  // FAILED_PRECONDITION when no image is staged, or the staged image has another root hash.
+  // Available in normal mode to operators.
+  rpc DeactivateImage(DeactivateImageRequest) returns (DeactivateImageResponse);
+  // Diagnostics lists the diagnostics the image declares: read-only commands of the image, such as
+  // ip route get, that RunDiagnostic runs. Available in maintenance and normal mode to readers.
+  // The console may call it.
+  rpc Diagnostics(DiagnosticsRequest) returns (DiagnosticsResponse);
+  // RunDiagnostic runs one of the image's diagnostics with the arguments given and streams what
+  // its command prints on standard output and standard error, then how it ended. It is refused
+  // with PERMISSION_DENIED unless the caller also has the diagnostic's own role, and with
+  // INVALID_ARGUMENT unless each argument is of its parameter's type and every parameter without
+  // a default or optional is given. chalkd runs the command as a transient systemd unit under a
+  // user of its own, on a read-only file system, with no capabilities but those the diagnostic
+  // names, for at most its timeout, and stops a command that prints more than 1 MiB. Four run at
+  // a time. The console runs the diagnostics of readers and operators. Available in maintenance
+  // and normal mode to readers. The console may call it.
+  rpc RunDiagnostic(RunDiagnosticRequest) returns (stream RunDiagnosticResponse);
+  // RollbackConfig delivers the running image's previous config again: the config the image ran
+  // before the delivery that replaced it, which the node keeps until the next delivery replaces it
+  // in turn. It goes through ApplyConfig's checks and steps: the image's change rules compared with
+  // the config the node runs and the machine, storage changes, outputs and effects, so a refusal
+  // names the rule. The config it replaces becomes the previous one, so a second rollback undoes
+  // the first. Only the config documents return: the cluster CAs, the node certificate and the
+  // flavor's payloads stay as they are. An upgrade's image starts without a previous config. During
+  // a trial it takes only the version from before the trial, ConfigTrial.previous_version, rolls
+  // the config on trial back at once and ends the trial. Once a rollback at the trial's deadline
+  // wrote that config and failed after, the node runs it already: RollbackConfig then delivers it
+  // again, which finishes the rollback, and ends the trial. A trial record the node cannot read
+  // names no version: RollbackConfig rolls back to the version asked for, or delivers it again when
+  // the node runs it already, and removes the record once that went through. Status reports no
+  // trial then, so once a rollback at the deadline wrote the config from before the trial,
+  // previous_config_version is the config on trial, and config_version is the version that finishes
+  // the rollback. Available in normal mode to admins. The console may call it while the image
+  // allows the console's actions.
+  rpc RollbackConfig(RollbackConfigRequest) returns (RollbackConfigResponse);
+  // RollbackImage makes the previous image boot next again: the image an upgrade replaced, whose
+  // store the inactive slot still holds, whose UKI is on the ESP and whose config slot STATE
+  // keeps, until the next upgrade writes the slot. The node writes no store: it checks the image's
+  // UKI as an upgrade checks a new one and renames it to the next generation with the tries it
+  // asks for, so boot counting falls back to the running image should its boots fail. While the
+  // running image's boot has not been found healthy, the name carries no tries instead: the image
+  // stays the node's known-good entry. The image boots with the config it last ran. The node
+  // reboots into it when asked to. Refused with FAILED_PRECONDITION when the node keeps no
+  // previous image, as while an upgrade's image is staged. Available in normal mode to operators.
+  // The console may call it while the image allows the console's actions.
+  rpc RollbackImage(RollbackImageRequest) returns (RollbackImageResponse);
+  // ConfirmConfig ends the trial of a config that ApplyConfig delivered with try, and the node
+  // keeps the config from then on. The node must be healthy as the health check of a boot finds it:
+  // chalkd serves, no unit of the boot failed but those the image ignores, and the image's flavor
+  // finds its services healthy. It answers UNAVAILABLE while the node is not, and when the trial
+  // changed while the node's health was checked, as when the rollback at the deadline was tried
+  // meanwhile, so a client asks again. It answers FAILED_PRECONDITION when no trial of the version
+  // is open, unless the node runs that version, so a request sent twice confirms once. It answers
+  // FAILED_PRECONDITION too when the node no longer runs the version on trial, and after the
+  // deadline, unless the rollback at the deadline failed: while ConfigTrial.error is set, a
+  // confirmation ends the trial and the rollback's retries. Once such a rollback failed after it
+  // changed the node, it answers FAILED_PRECONDITION all the same: the node keeps trying to finish
+  // the rollback, and RollbackConfig to the trial's previous version finishes it at once. It
+  // answers FAILED_PRECONDITION with the reason chalkos.dev/TRIAL_RECORD_UNREADABLE when the node
+  // cannot read the trial's record, which RollbackConfig removes. A confirmation also writes what
+  // the trial's delivery held back until then: the config slot of the image staged in the inactive
+  // slot, or the pending config the config on trial replaces. Available in normal mode to admins.
+  rpc ConfirmConfig(ConfirmConfigRequest) returns (ConfirmConfigResponse);
+  // EnrollSecureBoot writes Secure Boot keys into firmware in Setup Mode, as signed updates of its
+  // variables that the client made: it appends to db, then to KEK, and writes PK last, which ends
+  // Setup Mode. It refuses firmware that is not in Setup Mode, and updates that do not write
+  // EFI signature lists of X.509 certificates to KEK and PK, and of X.509 certificates and SHA-256
+  // digests of images to db, signed by the KEK and PK they bring. Unless forced, it also refuses
+  // keys under which Secure Boot would refuse the boot loader and UKI the node booted, and keys
+  // under which db would allow neither by digest nor by a Microsoft CA that signs option ROMs the
+  // drivers the TPM event log lists in PCR 2, the option ROMs of graphics and network cards, or
+  // dbx would revoke them. A node that runs from its own disk recreates STATE on its next boot,
+  // as the TPM no longer unseals it once the keys change PCR 7. Once the keys are written, the
+  // node answers and reboots. Available in maintenance mode to admins.
+  rpc EnrollSecureBoot(EnrollSecureBootRequest) returns (EnrollSecureBootResponse);
+  // SecureBootDrivers lists the UEFI drivers the firmware loaded from outside its own firmware,
+  // as a rule the option ROMs of graphics and network cards, as the TPM event log records their
+  // measurements into PCR 2: the SHA-256 Authenticode digest of each, which db holds to allow it
+  // under Secure Boot, and where the firmware found it. Available in maintenance mode to
+  // readers.
+  rpc SecureBootDrivers(SecureBootDriversRequest) returns (SecureBootDriversResponse);
+  // Shutdown powers the node off once the response is sent and no change of the node runs, as
+  // Reboot reboots it. Available in maintenance and normal mode to operators. The console may call
+  // it while the image allows the console's actions.
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+  // Fence raises the node's fence to the request's chalkos-fence header, as every call that
+  // changes the node does, and returns the fence the node holds then; unset when the request
+  // carries no token and the node holds none. An executor that takes a token calls it on the nodes
+  // it does not otherwise change, so their older executors stop. Refused with
+  // chalkos.dev/STALE_FENCE for an older token, and for the same token of another executor. With
+  // clear, which only the console sends, it removes the node's fence, also one the node cannot
+  // read, so calls without a token are admitted again: the break-glass way out of a fence no
+  // executor holds any more. Available in normal mode to operators. The console may call it while
+  // the image allows the console's actions.
+  rpc Fence(FenceRequest) returns (FenceResponse);
+  // UpdateTrust gives the node a newer trust bundle without a config delivery, as an urgent
+  // revocation needs. The node keeps the highest list versions and generation it has seen,
+  // refuses lists not signed by a cluster CA it trusts, and closes connections the lists now
+  // refuse. It is fenced like every call that changes the node. Available in normal mode to
+  // admins.
+  rpc UpdateTrust(UpdateTrustRequest) returns (UpdateTrustResponse);
+  // IssueNodeCertificate signs a node certificate, for the key of the request, with the node issuer
+  // this node holds among its materials: for the names of the calling node's own certificate,
+  // whatever the request names. A node renews its certificate through it when it holds no node
+  // issuer of its own. Refused with chalkos.dev/NOT_AN_ISSUER on a node that holds no node issuer
+  // its trust issues with, chalkos.dev/BAD_CERTIFICATE_REQUEST for a request that does not parse,
+  // is not signed with its key or is for another key than ECDSA P-256, and chalkos.dev/NOT_ISSUABLE
+  // for a name the node's trust issues no certificate for. A node of another cluster, and one its
+  // trust revokes, cannot call it. Available in normal mode to nodes.
+  rpc IssueNodeCertificate(IssueNodeCertificateRequest) returns (IssueNodeCertificateResponse);
+}
+
+// The mode chalkd serves the node in.
+enum Mode {
+  // No mode; chalkd never reports it.
+  MODE_UNSPECIFIED = 0;
+  // The node is not installed: chalkd serves a self-signed certificate.
+  MODE_MAINTENANCE = 1;
+  // The node is installed: chalkd serves its node certificate and requires client certificates.
+  MODE_NORMAL = 2;
+}
+
+// The state of Secure Boot, as the firmware's EFI variables SecureBoot and SetupMode give it.
+enum SecureBoot {
+  // No state; chalkd never reports it.
+  SECURE_BOOT_UNSPECIFIED = 0;
+  // Secure Boot is off, or its EFI variables cannot be read.
+  SECURE_BOOT_DISABLED = 1;
+  // Secure Boot is on: the firmware starts only binaries that db allows.
+  SECURE_BOOT_ENABLED = 2;
+  // The firmware accepts new Secure Boot keys without authentication.
+  SECURE_BOOT_SETUP_MODE = 3;
+}
+
+// The request of Info.
+message InfoRequest {}
+
+// The response of Info.
+message InfoResponse {
+  // Mode chalkd serves the node in.
+  Mode mode = 1;
+  // Image ID of the running image, such as "chalkos".
+  string image_id = 2;
+  // Whether the node runs the installer, which writes a node's image to another disk.
+  bool installer = 3;
+  // Device of the disk the node booted from; empty on the installer booted from a CD.
+  string boot_disk = 4;
+  // Whether the kernel found a TPM, as /sys/class/tpm lists one.
+  bool tpm = 5;
+  // State of Secure Boot.
+  SecureBoot secure_boot = 6;
+  // SHA-256 of the certificate chalkd serves, in lower-case hex.
+  string fingerprint = 7;
+  // Host name of the node, as the kernel holds it.
+  string hostname = 8;
+  // The name of the running image, as its os-release names it; empty on the installer.
+  string image = 9;
+  // The platform the running image was built for, such as metal or kvm; empty on the installer,
+  // which installs images of every platform.
+  string platform = 10;
+  // The verity root hash of the store the node runs, as its kernel command line's usrhash= names
+  // it, which identifies the running image; empty when it could not be read.
+  bytes root_hash = 11;
+  // The git revision the running image was built from, as the node's record of the images it
+  // installed names it; empty when it does not know it.
+  string revision = 12;
+  // The git tag the running image was built from, as the node's record of the images it
+  // installed names it; empty when it does not know it.
+  string tag = 13;
+  // The flavor the running image carries, such as "chalktest"; empty on the installer and on a
+  // plain image.
+  string flavor = 14;
+  // The node's name, as its node certificate names it; empty in maintenance mode and on the
+  // installer.
+  string node_name = 15;
+  // Whether the kernel loads modules from the running image alone.
+  ModulePolicyStatus module_policy = 16;
+  // The release of chalkos that chalkd belongs to, as its version command prints it, such as 0.6.0;
+  // chalkctl of another release warns, as the two keep no compatibility between releases. A build
+  // without a release, whose version reads unknown, on either side draws no warning.
+  string chalkos_version = 17;
+  // Whom the node accepts in maintenance mode; unset in normal mode.
+  MaintenanceGate maintenance_gate = 18;
+}
+
+// Whom a node in maintenance mode accepts.
+message MaintenanceGate {
+  // ANY, or BOOTSTRAP when the image carries a Bootstrap CA.
+  GateKind kind = 1;
+  // With BOOTSTRAP: the image's Bootstrap CAs, whose client certificates alone the node accepts.
+  repeated BootstrapCA bootstrap_cas = 2;
+}
+
+// Whom a node in maintenance mode accepts.
+enum GateKind {
+  // No gate; a node in normal mode reports none.
+  GATE_KIND_UNSPECIFIED = 0;
+  // Any client, as an admin: the image carries no Bootstrap CA.
+  GATE_KIND_ANY = 1;
+  // Clients with a certificate of one of the image's Bootstrap CAs.
+  GATE_KIND_BOOTSTRAP = 2;
+}
+
+// A Bootstrap CA an image carries.
+message BootstrapCA {
+  // The CA certificate's subject common name.
+  string subject = 1;
+  // SHA-256 of the CA certificate, in lower-case hex.
+  string fingerprint = 2;
+}
+
+// What the node makes of the image's module policy, the IPE policy that lets the kernel load
+// modules from the image's verity store and its initrd alone.
+enum ModulePolicyState {
+  // No state; chalkd never reports it.
+  MODULE_POLICY_STATE_UNSPECIFIED = 0;
+  // The image's policy is active and enforced, and was during the whole boot.
+  MODULE_POLICY_STATE_ENFORCED = 1;
+  // Secure Boot is off and the kernel did not take the policy, so any module loads.
+  MODULE_POLICY_STATE_NOT_ENFORCED = 2;
+  // Secure Boot is on, but the policy did not load; detail says why.
+  MODULE_POLICY_STATE_FAILED = 3;
+  // The policy loaded, but enforcement was switched off or another policy activated since.
+  MODULE_POLICY_STATE_TAMPERED = 4;
+  // The image leaves the module policy out.
+  MODULE_POLICY_STATE_OFF = 5;
+  // The node runs on the kernel of its container's host, whose modules and module policy are the
+  // host's: the container platform.
+  MODULE_POLICY_STATE_NOT_APPLICABLE = 6;
+}
+
+// The module policy's state.
+message ModulePolicyStatus {
+  ModulePolicyState state = 1;
+  // Why the policy is not enforced, failed or was tampered with; empty otherwise.
+  string detail = 2;
+  // The policy_version the kernel took; empty when it took none.
+  string version = 3;
+}
+
+// The request of Disks.
+message DisksRequest {}
+
+// The response of Disks.
+message DisksResponse {
+  // The node's disks, by kernel name.
+  repeated Disk disks = 1;
+}
+
+// A disk of the node, as sysfs and the udev database describe it.
+message Disk {
+  // Kernel name, such as nvme0n1.
+  string name = 1;
+  // Device node, such as /dev/nvme0n1.
+  string device = 2;
+  // Model, from udev's ID_MODEL with spaces for underscores, or else from sysfs.
+  string model = 3;
+  // Size in bytes.
+  uint64 size = 4;
+  // Serial number, from udev's ID_SERIAL_SHORT, or else ID_SERIAL.
+  string serial = 5;
+  // World Wide Name, from udev's ID_WWN; empty for a disk without one.
+  string wwn = 6;
+  // Kind of disk: nvme, ssd or hdd.
+  string type = 7;
+  // Path of the disk's connection, from udev's ID_PATH.
+  string path = 8;
+  // The disk's partitions, by number.
+  repeated Partition partitions = 9;
+  // How chalkos uses the disk: "boot" for the boot disk, "disk <name>" for a pinned disk of the
+  // node's storage, empty when chalkos does not use it.
+  string usage = 10;
+}
+
+// A partition of a disk, as sysfs and the udev database describe it.
+message Partition {
+  // Device node, such as /dev/nvme0n1p3.
+  string device = 1;
+  // Partition number.
+  uint32 number = 2;
+  // Size in bytes.
+  uint64 size = 3;
+  // GPT partition type UUID, in lower case.
+  string type = 4;
+  // GPT partition name.
+  string label = 5;
+  // GPT partition UUID, in lower case.
+  string uuid = 6;
+  // File system or other content blkid found, such as ext4 or crypto_LUKS.
+  string content = 7;
+}
+
+// The request of Contract.
+message ContractRequest {
+  // Serve the contract of the image staged in the inactive slot, as GetConfig serves its config.
+  // NOT_FOUND without a staged image.
+  bool staged = 1;
+}
+
+// The response of Contract: the config contract of the image the node runs.
+message ContractResponse {
+  // The image's schemas by file name, as /etc/chalkos/schemas holds them.
+  map<string, bytes> schemas = 1;
+  // The image's name, as its os-release names it.
+  string image = 2;
+  // The platform the image was built for, as its os-release names it.
+  string platform = 3;
+  // The facts of the image's flavor, its flavor-facts.json: a JSON object that orchestration
+  // expressions read as node.image. Empty for an image whose flavor has none and for a plain image.
+  bytes flavor_facts = 4;
+  // The flavor the image carries, such as "chalktest"; empty for a plain image.
+  string flavor = 5;
+  // The image's orchestration.json; empty without a descriptor.
+  bytes orchestration = 6;
+  // The image's hooks.json; empty without hooks.
+  bytes hooks = 7;
+  // sha256: and the hex SHA-256 of orchestration.json followed by hooks.json; empty without either.
+  string descriptor_digest = 8;
+  // The image's secrets.json: the managed materials its flavor declares, which chalkctl keeps in
+  // the secrets file. Unset for an image without one; set and empty for an empty one, which
+  // chalkctl refuses.
+  optional bytes secrets = 9;
+}
+
+// A message of the Install stream: the header first, then the image's chunks.
+message InstallRequest {
+  oneof message {
+    // The install's header, in the stream's first message.
+    InstallHeader header = 1;
+    // The next bytes of the image's parts, in every message after the first.
+    ImageChunk chunk = 2;
+  }
+}
+
+// What an install delivers: the node's credentials and config, the target and the image.
+message InstallHeader {
+  // PEM certificate chalkd serves once the node is installed.
+  bytes node_certificate = 1;
+  // PEM key of node_certificate.
+  bytes node_key = 2;
+  // What the node trusts: its cluster's CAs, the cluster and its node issuers. The cluster CAs
+  // verify node_certificate, and a node issuer issues it.
+  TrustBundle trust = 3;
+  // Recovery key or password enrolled as the second keyslot of every encrypted volume; empty
+  // when the node's fallback is none.
+  string fallback_secret = 4;
+  oneof target {
+    // Target of a node in maintenance mode on its boot disk, which runs an image already. The
+    // node installs the image it runs or, with an image source, the image it pulls, which goes
+    // into its inactive slot as an upgrade's does and boots once the node is installed.
+    InPlace in_place = 5;
+    // Target disk, which the installer lays out and writes the streamed or pulled image to.
+    DiskReference disk = 6;
+  }
+  // The image the install writes. From the installer it must name the boot loader, which goes to
+  // the target's ESP. In place it comes from the image source and names no boot loader: the node
+  // keeps its own, and the disk layout of the image it booted from.
+  ImageHeader image = 7;
+  // Whether the installer may replace what the target disk holds, including an installed node.
+  bool wipe_disk = 8;
+  // The node's config: YAML documents separated by ---. The image the node boots checks them as a
+  // set, fills in their defaults and translates them into what the node applies at boot, which
+  // STATE keeps with them: in place the running image, or the pulled image's own checker once
+  // its store is in the inactive slot, and from the installer the image's own checker, once its
+  // store is on the target disk. Required.
+  string config = 9;
+  // Where the install takes the contract and the parts of the image it writes from.
+  oneof origin {
+    // The contract of an image whose parts follow the header as chunks. Installer only: in place,
+    // chalkd checks the config against the running image or the pulled one.
+    ImageContract contract = 10;
+    // An image in a registry by digest, which the node pulls with the credentials of the
+    // Registry of its host in config. Its contract layer holds the image's contract, and the
+    // request carries nothing after the header. In place, an image the node runs already is
+    // installed as without a source.
+    ImageSource source = 11;
+  }
+}
+
+// The contract of the image an installer writes, as its image directory holds it.
+message ImageContract {
+  // The image's repart definitions of the system region (ESP, slots A and B, STATE) by file
+  // name, which the installer lays out the target disk with. Each image chooses its partition
+  // sizes, so the installer's own may not fit.
+  map<string, string> system_definitions = 1;
+  // The image's schemas by file name, as its image directory's schemas/ holds them, which the
+  // installer translates the config with to lay out the target disk.
+  map<string, bytes> schemas = 2;
+  // The facts of the image's flavor, its flavor-facts.json; empty for an image whose flavor has
+  // none.
+  bytes flavor_facts = 3;
+  // The image's orchestration.json; empty without a descriptor.
+  bytes orchestration = 4;
+  // The image's hooks.json; empty without hooks.
+  bytes hooks = 5;
+  // The image's secrets.json, as ContractResponse.secrets.
+  optional bytes secrets = 6;
+}
+
+// The target of an install in place, which the node's own image runs from its boot disk.
+message InPlace {}
+
+// A disk by /dev path, or by a selector whose set fields must all match.
+message DiskReference {
+  // Path of the disk below /dev, such as /dev/disk/by-id/…; set without the selector fields.
+  string path = 1;
+  // Glob the disk's model matches, such as "Samsung SSD 870*".
+  string model = 2;
+  // The disk's serial number.
+  string serial = 3;
+  // The disk's World Wide Name.
+  string wwn = 4;
+  // Comparison the disk's size meets, such as ">= 1T"; without an operator, the size it equals.
+  string size = 5;
+  // Kind of disk: nvme, ssd or hdd.
+  string type = 6;
+}
+
+// An image as install and upgrade send it. Its parts follow the header as chunks, in this order:
+// the store data, the hash tree, the UKI and, when the header names one, the boot loader, unless
+// the request's source names where the node pulls them from.
+message ImageHeader {
+  // The image's ID, as its os-release names it.
+  string image_id = 1;
+  // The verity root hash of the image's store.
+  bytes root_hash = 2;
+  // The store data, which the root hash covers.
+  ImagePart store = 3;
+  // The store's verity hash tree.
+  ImagePart hash_tree = 4;
+  // The signed UKI that boots the image.
+  ImagePart uki = 5;
+  // The signed systemd-boot, which firmware starts from the ESP's removable-media path.
+  ImagePart boot_loader = 6;
+  // The architecture the image runs on, as systemd and os-release name it: x86-64 or arm64. A
+  // node refuses an image of another architecture than its own.
+  string architecture = 7;
+  // The platform the image is built for, as its os-release names it, such as metal or kvm. A node
+  // refuses an upgrade to an image of another platform than its own, and the installer
+  // translates the config for the platform the image names.
+  string platform = 8;
+  // The git revision the image was built from, as its directory's metadata.json names it; empty
+  // when the build named none. The node records it to show beside the image's root hash; nothing
+  // compares it.
+  string revision = 9;
+  // The git tag the image was built from, as its directory's metadata.json names it; empty when
+  // the build named none. The node records it as it does revision.
+  string tag = 10;
+}
+
+// The size and SHA-256 of a part of an image.
+message ImagePart {
+  // Size in bytes.
+  uint64 size = 1;
+  // SHA-256 of the part's bytes.
+  bytes sha256 = 2;
+}
+
+// Where a node takes an image's parts from when they do not follow the header as chunks.
+message ImageSource {
+  oneof source {
+    // A chalkos image in an OCI registry, which the node pulls.
+    RegistryImage oci = 1;
+  }
+}
+
+// A chalkos image in an OCI registry.
+message RegistryImage {
+  // The image's repository and manifest digest, repository@sha256:…, as chalkctl resolved the
+  // reference of the cluster files. The node pulls that manifest and refuses it unless its config
+  // is the image the header describes and its store, hash-tree, UKI and, for an install,
+  // boot-loader layers have the header's sizes and SHA-256 sums. An upgrade pulls through the
+  // Mirror and authenticates with the Registry documents of the config the request delivers, or
+  // without one of the running config; an install through those of the config the request delivers.
+  // It tries each endpoint of the Mirror of the reference's host, then the host, each with the
+  // Registry of its own host, and pulls anonymously from a host without one.
+  string reference = 1;
+}
+
+// A piece of an image's parts, which follow the header back to back in the header's order.
+message ImageChunk {
+  // The next bytes of the parts; a chunk may end inside a part or span two. chalkctl sends 1 MiB
+  // per chunk.
+  bytes data = 1;
+}
+
+// The response of Install, which the node sends before it reboots.
+message InstallResponse {}
+
+// What a node trusts and refuses: its cluster's CAs, the cluster, its node issuers, and the
+// cluster's lists. chalkd accepts a node peer only with a certificate from a node issuer.
+message TrustBundle {
+  // PEM, the cluster CA that issues first, then those accepted while it rotates.
+  bytes cluster_ca = 1;
+  // The cluster the node belongs to; every cluster CA and node issuer names it.
+  string cluster = 2;
+  // PEM, the node issuer first, then those accepted while it rotates.
+  bytes node_issuer = 3;
+  // The cluster's trust generation: it moves with every rotation phase of the cluster CA or the
+  // node issuer and every list update. Installers compare it with what nodes hold to refuse a
+  // stale secrets file.
+  uint64 generation = 4;
+  // The revocation list: certificates refused by name and issuance time. It is signed by a
+  // cluster CA of cluster_ca; a node keeps the highest version it has seen.
+  SignedList revocations = 5;
+  // The retired names, refused for good and never issued again; signed and kept like
+  // revocations.
+  SignedList retired = 6;
+  // PEM, during a rotation of the cluster CA until its finish: the new cluster CA of cluster_ca
+  // cross-signed by the old one. chalkd serves it after its certificate's chain, so a client that
+  // trusts the old cluster CA alone verifies the node through it.
+  bytes cross_signed = 7;
+}
+
+// A list and a cluster CA's signature over its bytes.
+message SignedList {
+  // The list's version, which every change raises; the list's JSON names it too.
+  uint64 version = 1;
+  // The list's JSON: {"version", "entries": [{"name", "issuedBefore", "reason"}]} or
+  // {"version", "names": [...]}.
+  bytes list = 2;
+  // ECDSA with SHA-256 over list, ASN.1 DER, by a cluster CA's key.
+  bytes signature = 3;
+}
+
+// The request of UpdateTrust.
+message UpdateTrustRequest {
+  // The bundle of the node's cluster, as a delivery carries it.
+  TrustBundle trust = 1;
+}
+
+// The response of UpdateTrust.
+message IssueNodeCertificateRequest {
+  // A PKCS #10 certificate request, DER, for an ECDSA P-256 key, signed with it.
+  bytes certificate_request = 1;
+}
+
+message IssueNodeCertificateResponse {
+  // The certificate, then the node issuer that issued it, PEM.
+  string certificate_chain = 1;
+}
+
+message UpdateTrustResponse {
+  // What the node holds once it took the bundle: the higher of each list it held and was given.
+  TrustState state = 1;
+  // Connections closed because the lists now refuse their peer, as "cp2 (2 connections)".
+  repeated string closed = 2;
+}
+
+// What a node trusts and refuses, as it holds it.
+message TrustState {
+  // The cluster the node belongs to.
+  string cluster = 1;
+  // The highest trust generation the node has been given.
+  uint64 generation = 2;
+  // The version of the revocation list the node holds.
+  uint64 revocations_version = 3;
+  // The version of the retired names the node holds.
+  uint64 retired_version = 4;
+  // SHA-256 of the DER of the cluster's current node issuer, in lower-case hex.
+  string node_issuer_fingerprint = 5;
+}
+
+// The managed materials a node of a cluster receives, as its image's shares declare them.
+message Materials {
+  // The cluster the materials are of.
+  string cluster = 1;
+  // The store version of the secrets file they were cut from, which the node reports.
+  uint64 store_version = 2;
+  // The materials, in name order.
+  repeated Material materials = 3;
+}
+
+// One material, or a leaf issued for the node.
+message Material {
+  // The material's name, as the image declares it, such as "ca", "client" or "nodeIssuer".
+  string name = 1;
+  // x509-ca, signing-key, named-symmetric-key, random or leaf.
+  string type = 2;
+  // An x509-ca's PEM certificate, followed by its PEM key when shared with its key; a
+  // signing-key's PEM private key, or its PEM public key when shared as trust; a
+  // named-symmetric-key's key bytes; a random value. Empty for a leaf.
+  bytes current = 3;
+  // The values still accepted besides current while the material rotates: PEM certificates of an
+  // x509-ca, PEM public keys of a signing-key, the JSON {"name": …, "key": …} of a
+  // named-symmetric-key, or random values.
+  repeated bytes accepted = 4;
+  // A leaf's PEM certificate followed by its PEM key.
+  bytes leaf = 5;
+  // A named-symmetric-key's name.
+  string current_name = 6;
+  // An x509-ca's new CA cross-signed by its old one, PEM, while a rotation of the material
+  // records one: served after the holder's chain, it lets a client that trusts the old CA alone
+  // verify a certificate of the new one. Empty otherwise.
+  bytes cross_signed = 7;
+}
+
+// The materials a node holds: their cluster, the store version they were cut from, and what each
+// is, without its secret bytes.
+message MaterialsStatus {
+  // The cluster the materials are of.
+  string cluster = 1;
+  // The store version of the secrets file they were cut from: the generation of the materials.
+  uint64 store_version = 2;
+  // Each material, in name order.
+  repeated MaterialDigest materials = 3;
+  // The units granted materials that do not run with the files granted to them now, in name
+  // order: those that started before their files last changed, those that failed, and those
+  // whose files differ from the ones the held materials give them or were not copied to the end.
+  // An inactive unit with its current files is not listed. A delivery of materials restarts the
+  // listed units.
+  repeated string pending_units = 4;
+}
+
+// A material a node holds, without its secret bytes.
+message MaterialDigest {
+  // The material's name.
+  string name = 1;
+  // sha256: of the material's deterministic protobuf encoding, as delivered.
+  string digest = 2;
+  // x509-ca, signing-key, named-symmetric-key, random or leaf.
+  string type = 3;
+  // Whether the node holds the private key of an x509-ca, a signing-key or a leaf; unset for the
+  // other types, whose value is the secret itself.
+  optional bool key = 4;
+  // The validity of an x509-ca's current certificate and of a leaf; unset for the other types.
+  google.protobuf.Timestamp not_before = 5;
+  google.protobuf.Timestamp not_after = 6;
+  // A named-symmetric-key's current name.
+  string key_name = 7;
+  // How many values the node accepts besides the current one: more than none while the material
+  // rotates.
+  uint32 accepted = 8;
+}
+
+// The request of ApplyConfig: a config, or materials, a node certificate or cluster CAs to deliver.
+message ApplyConfigRequest {
+  // Recovery key or password enrolled on the encrypted volumes the config adds; required when it
+  // adds one and the node's fallback is not none.
+  string fallback_secret = 1;
+  // A new node certificate for the node, followed by the certificate of the node issuer that issued
+  // it (PEM), which chalkd serves from then on; empty keeps the node's.
+  bytes node_certificate = 2;
+  // PEM key of node_certificate; empty keeps the node's.
+  bytes node_key = 3;
+  // A new trust bundle for the node, as InstallHeader.trust holds it; unset keeps the node's. Its
+  // cluster CAs must verify the node's certificate, the caller's and the node issuer of the node
+  // that issues; it names the node's cluster, and a node issuer of it issues the node's
+  // certificate. The delivery refuses one together with a node certificate.
+  TrustBundle trust = 4;
+  // The node's config, as InstallHeader.config holds it, checked against the running image's
+  // schemas. It replaces the node's config as a whole. Empty keeps the node's config and
+  // storage, for a request that delivers only materials, a node certificate or cluster CAs.
+  //
+  // Without staged, the config is for the running image and for the image staged in the inactive
+  // slot, staged or active, as BootStatus.staged names it, unless that image is the known-good
+  // one a rollback staged, which keeps the config it last ran. Both images check the config, the
+  // staged one with its own checker as for staged, before anything changes, and a refusal of
+  // either refuses the request. The running image applies the config, and then the staged image's
+  // config slot is written. When that write fails, the slot keeps its earlier config and the
+  // request fails naming it; the request sent again writes it. On a node without a staged image
+  // that holds a pending config, the config replaces the pending config, unchecked, once the
+  // running image applied it, so the next upgrade boots the config delivered last. With try, the
+  // staged image's slot or the pending config is written once ConfirmConfig confirms the trial.
+  string config = 5;
+  // Whether the config is for the image in the inactive slot, staged or active, as
+  // BootStatus.staged names it: chalkd checks it against that image
+  // and keeps it in that image's config slot, changing nothing the running image runs but the
+  // machine's storage. The config meets that image's change rules, compared with the running
+  // slot's config and the machine as for the running image, and the storage changes they accept
+  // are made at once, with fallback_secret. It takes the config and the fallback secret alone.
+  // Without an image staged, chalkd parses the config and keeps it as the node's pending config,
+  // unchecked, in place of any it held: the next upgrade checks it against its image and boots
+  // that image with it, unless the upgrade carries config of its own. A pending config takes no
+  // fallback secret; the upgrade that adds an encrypted volume carries it.
+  bool staged = 6;
+  // The node's materials, cut from the secrets file for its role, which replace those it holds;
+  // unset keeps them. The node refuses a material its image does not declare and the materials of
+  // another cluster than those it holds.
+  Materials materials = 7;
+  // How long the config is on trial: the node rolls it back by itself, as RollbackConfig does,
+  // unless ConfirmConfig confirms it within the duration, and a boot before that restores the
+  // config from before it. A trial takes config for the running image alone, without staged,
+  // materials, a node certificate or cluster CAs, and lasts at most 24 hours. The node refuses it
+  // with FAILED_PRECONDITION for a config that changes the node's storage, which a rollback cannot
+  // undo, for the config it runs already and on a node without config. Unset applies the config
+  // for good.
+  google.protobuf.Duration try = 8;
+  // With try, systemd units the health check that ConfirmConfig waits for leaves out, besides those
+  // the image ignores, such as demo.service: a unit that failed before the trial and is not the
+  // trial's concern. Each must be a unit name. The node keeps them with the trial.
+  repeated string ignore_units = 9;
+  // Whether the node only checks the request: it runs every check a delivery runs, the image's
+  // renderers and their checks among them, refuses the request as the delivery would, and otherwise
+  // answers with the delivery's plan and storage changes. With try, it checks the trial's
+  // conditions too. It changes nothing: no config, storage, material, certificate, effect or fence,
+  // and the node admits it without checking its fencing token. With staged, the staged image checks
+  // the config; without an image staged, the response names the config it would hold pending, and
+  // nothing is kept. Without staged, the staged image checks the config too, and the response names
+  // its slot as the delivery would write it, or the pending config the delivery would replace.
+  bool dry_run = 10;
+  // Whether chalkd drops the node's pending config, which staged without an image staged keeps.
+  // It goes with staged alone, without config. The response names the config dropped.
+  bool discard_pending = 11;
+  // For a config delivery to the running image, ignore failed runtime readiness probes: an
+  // ignored readiness failure is a warning, and its effect continues. Validation, prerequisite
+  // actions and the trial's confirmation still apply, and a later rollback runs its readiness
+  // probes as usual.
+  bool ignore_readiness = 12;
+}
+
+// The request of GetConfig.
+message GetConfigRequest {
+  // Whether the response holds the staged image's config instead of the running one's; without
+  // an image staged, the node's pending config.
+  bool staged = 1;
+  // Whether the response holds the running image's previous config, which RollbackConfig delivers
+  // again, instead of the one it runs. Not together with staged.
+  bool previous = 2;
+}
+
+// The response of GetConfig: the config one slot keeps.
+message GetConfigResponse {
+  // The slot's documents as delivered, one JSON document each separated by ---, as
+  // ApplyConfigRequest.config holds them. The values of Secrets and of the Secret objects a
+  // document embeds are replaced by the lower-case hex SHA-256 of
+  // the value. config_version is the hash of these documents.
+  string documents = 1;
+  // The slot's version, as StatusResponse.config_version gives it.
+  string version = 2;
+}
+
+// The response of ApplyConfig: what the delivery changed on the node.
+message ApplyConfigResponse {
+  // Storage changes that were applied; for a dry run, those the delivery would apply.
+  repeated StorageChange changes = 1;
+  // Units the delivery restarted, as the image's effects say.
+  repeated string restarted_units = 2;
+  // Why an effect ran with an unevaluated rule or a forced readiness failure,
+  // without the values the rule or probe read.
+  repeated string warnings = 3;
+  // For a dry run, what the delivery would do; unset otherwise.
+  Plan plan = 4;
+  // The node's pending config: the config a request with staged keeps, or for a dry run would
+  // keep, on a node without an image staged; for discard_pending, the config dropped, unset when
+  // the node held none. For config to the running image on a node without an image staged that
+  // holds a pending config, the config that replaced it, or without since the one a dry run or a
+  // trial's confirmation would replace it with. Unset for other requests.
+  PendingConfig pending = 5;
+  // For config to the running image while an image other than the known-good one is staged in
+  // the inactive slot: that image's config slot, which its checker passed, as the delivery wrote
+  // it, as a dry run would write it, or as a trial's confirmation writes it. The storage changes
+  // its config makes on top of the running image's are among changes. Unset otherwise.
+  StagedSlot staged = 6;
+}
+
+// The config slot of the image staged in the inactive slot, as config delivered to the running
+// image writes it.
+message StagedSlot {
+  // The version of the config the slot holds once written, as
+  // StatusResponse.staged_config_version gives it.
+  string version = 1;
+  // The version of the config the slot held before; empty when it held none.
+  string replaces = 2;
+}
+
+// Config a node holds for its next upgrade, kept unchecked until that upgrade checks it against
+// the image it installs.
+message PendingConfig {
+  // The config's version, as StatusResponse.config_version gives the running one's.
+  string version = 1;
+  // When the node stored it; unset for a dry run, which stores nothing.
+  google.protobuf.Timestamp since = 2;
+}
+
+// What a delivery would do, as a dry run plans it before anything changes.
+message Plan {
+  // The version of the config the delivery would run, as StatusResponse.config_version gives it;
+  // empty for a request without config.
+  string version = 1;
+  // The version of the config the delivery would replace; empty for a request without config or
+  // a node without one.
+  string replaces = 2;
+  // Names of the image's outputs whose rendered files, or the Secrets their documents reference,
+  // would change, sorted.
+  repeated string outputs = 3;
+  // The effects the delivery would take, by name. An effect whose rule compares the node's facts
+  // after the delivery with those before it is planned with the facts as they are, which the
+  // delivery has not changed yet.
+  repeated PlannedEffect effects = 4;
+}
+
+// An effect a delivery would take.
+message PlannedEffect {
+  // Name of the effect, as the image declares it.
+  string name = 1;
+  // What fires it: "output <name>", "kind <name>" or "rule".
+  repeated string fired_by = 2;
+  // What it does, in the order the node does it: "reload <units>", "run <command>",
+  // "restart <units>" and "chalkd <action>".
+  repeated string actions = 3;
+}
+
+// A change a delivery made to the node's storage.
+message StorageChange {
+  // Name of the volume that changed.
+  string volume = 1;
+  // What changed, such as "new volume", "new volume on new disk <disk>", "larger: 200G instead of
+  // 100G" or "mounted at /data instead of null".
+  string reason = 2;
+}
+
+// The request of ResetVolume.
+message ResetVolumeRequest {
+  // Name of the volume to reset.
+  string volume = 1;
+  // Recovery key or password enrolled on the volume when it is encrypted; required then, unless
+  // the node's fallback is none.
+  string fallback_secret = 2;
+  // The node's config, as ApplyConfigRequest.config holds it, checked against the running
+  // image's schemas; the volume is created as it defines. Required.
+  string config = 3;
+}
+
+// The response of ResetVolume, once the volume is created again.
+message ResetVolumeResponse {}
+
+// The request of RollbackConfig.
+message RollbackConfigRequest {
+  // The version of the previous config to deliver again, as
+  // StatusResponse.previous_config_version gives it, or during a trial its
+  // ConfigTrial.previous_version. The node refuses another with FAILED_PRECONDITION, so a request
+  // sent twice rolls back once. Required.
+  string version = 1;
+}
+
+// The response of RollbackConfig: what delivering the previous config changed, as
+// ApplyConfigResponse says it.
+message RollbackConfigResponse {
+  // Storage changes that were applied.
+  repeated StorageChange changes = 1;
+  // Units the delivery restarted, as the image's effects say.
+  repeated string restarted_units = 2;
+  // Why the rule of an effect could not be evaluated, without the values it read; the delivery
+  // took the effect all the same.
+  repeated string warnings = 3;
+}
+
+// The request of RollbackImage.
+message RollbackImageRequest {
+  // The verity root hash of the previous image's store, as BootStatus.previous gives it. The node
+  // refuses another, and answers already_installed while it runs the image and already_staged
+  // while the image boots next, so a request sent twice rolls back once. Required.
+  bytes root_hash = 1;
+  // Whether the node reboots into the image once it boots next.
+  bool reboot = 2;
+}
+
+// The response of RollbackImage.
+message RollbackImageResponse {
+  // Whether the node runs the image already, so nothing changed.
+  bool already_installed = 1;
+  // The file name of the UKI that boots the image next, with its tries while it has them.
+  string entry = 2;
+  // Whether the node reboots into the image.
+  bool rebooting = 3;
+  // Whether the image boots next already, from entry, as a rollback without a reboot left it.
+  bool already_staged = 4;
+}
+
+// The request of ActivateImage.
+message ActivateImageRequest {
+  // The verity root hash of the staged image's store, as BootStatus.staged gives it. The node
+  // refuses another. Required.
+  bytes root_hash = 1;
+}
+
+// The response of ActivateImage.
+message ActivateImageResponse {
+  // The file name of the UKI that boots the image next, with its tries.
+  string entry = 1;
+  // Whether the image boots next already, from entry, so nothing changed.
+  bool already_active = 2;
+  // Whether the node runs the image already, so nothing changed.
+  bool already_installed = 3;
+}
+
+// The request of DeactivateImage.
+message DeactivateImageRequest {
+  // The verity root hash of the staged image's store, which must be the one in the inactive slot.
+  // Required.
+  bytes root_hash = 1;
+}
+
+// The response of DeactivateImage.
+message DeactivateImageResponse {
+  // Whether the staged image did not boot next already, so nothing changed.
+  bool already_inactive = 1;
+}
+
+// The request of ConfirmConfig.
+message ConfirmConfigRequest {
+  // The version of the config on trial, as ConfigTrial.version gives it. Required.
+  string version = 1;
+}
+
+// The response of ConfirmConfig, once the trial ended.
+message ConfirmConfigResponse {
+  // What the confirmation could not write of what the trial's delivery held back: the config slot
+  // of the staged image or the pending config, and why. The trial ended all the same, and the
+  // config delivered again writes it.
+  repeated string warnings = 1;
+}
+
+// The request of Status.
+message StatusRequest {
+  // Whether to check the health of the boot the node runs and report it in BootStatus.health. The
+  // node runs the checks a boot's health check runs, the image's flavor included, which may take
+  // a few seconds; a client that waits for a node it rebooted asks for it.
+  bool check_health = 1;
+}
+
+// The response of Status: the state of an installed node.
+message StatusResponse {
+  // The disks of the node's storage, by name, as the boot's storage setup left them.
+  repeated DiskStatus disks = 1;
+  // The volumes of the node's storage, by name.
+  repeated VolumeStatus volumes = 2;
+  // Names of the systemd units that failed.
+  repeated string failed_units = 3;
+  // Every certificate the node holds or issues, with its expiry and what needs doing about it.
+  repeated CertificateStatus certificates = 4;
+  // How the node keeps its clock.
+  TimeStatus time = 5;
+  // What the node trusts and issues with, by fingerprint.
+  repeated TrustStatus trust = 6;
+  // The image the node booted, and what upgrades installed beside it.
+  BootStatus boot = 7;
+  // The platform the running image was built for.
+  string platform = 8;
+  // The version of the config stored in the running image's slot: SHA-256, in lower-case hex, of
+  // the documents GetConfigResponse.documents holds, in canonical JSON, ordered by apiVersion, kind
+  // and name. Empty on a node that runs no config.
+  string config_version = 9;
+  // The version of the config kept for the image in the inactive slot, BootStatus.staged, as
+  // config_version gives the running one's; empty without a staged image or config for it.
+  string staged_config_version = 10;
+  // The image's outputs, by name.
+  repeated OutputStatus outputs = 11;
+  // The version of the running image's previous config, which RollbackConfig delivers again, as
+  // config_version gives the running one's; empty while the node keeps none, as after an install
+  // or an upgrade.
+  string previous_config_version = 12;
+  // The config on trial, while one is; unset otherwise.
+  ConfigTrial trial = 13;
+  // Why the record of a config's trial cannot be read, while it cannot; trial is unset then. The
+  // node refuses every other change until RollbackConfig rolls the config back, which removes the
+  // record. Empty otherwise.
+  string trial_error = 14;
+  // The config the node holds pending for its next upgrade, unchecked; unset without one.
+  PendingConfig pending_config = 15;
+  // Progress of live activation for the running image. Older nodes omit this field.
+  ConfigActivation config_activation = 16;
+  // The sections of the status the node could not read, each with why: their fields are left
+  // empty, and the other sections answer all the same. Empty while every section was read.
+  repeated SectionError errors = 17;
+  // The newest fence the node accepted; unset until the first.
+  Fence fence = 18;
+  // The materials the node holds; unset when it holds none.
+  MaterialsStatus materials = 19;
+  // What the node trusts and refuses; unset on an installer and on a node of no cluster.
+  TrustState trust_state = 20;
+}
+
+// A config on trial, which the node rolls back by itself at the deadline unless ConfirmConfig
+// confirms it first.
+message ConfigTrial {
+  // The version of the config on trial, as StatusResponse.config_version gives it.
+  string version = 1;
+  // The version of the config the node ran before, which the rollback delivers again.
+  string previous_version = 2;
+  // When the node rolls the config back, unless it is confirmed first.
+  google.protobuf.Timestamp deadline = 3;
+  // Why the last attempt to roll the config back failed, which the node tries again each minute:
+  // the rollback at the deadline, or a delivery of previous_version, which the node runs already,
+  // that finishes a rollback or a trial whose delivery failed before it wrote the config. It also
+  // holds why the node could not read the trial's config slot at the deadline, which it tries again
+  // as well. Empty while none failed. While it is set, ConfirmConfig still confirms the config and
+  // stops the retries, unless rollback_changed is set.
+  string error = 4;
+  // The units the trial's health check leaves out besides those the image ignores, as
+  // ApplyConfigRequest.ignore_units named them.
+  repeated string ignore_units = 5;
+  // Whether an attempt to roll the config back failed after it changed the node, as when a
+  // rollback at the deadline wrote the config and a restart failed after. A failed delivery of
+  // previous_version that finishes a rollback sets it too. ConfirmConfig refuses then; the node
+  // keeps trying to finish the rollback each minute, and RollbackConfig to previous_version
+  // finishes it at once.
+  bool rollback_changed = 6;
+}
+
+// The state of one output of the running image.
+message OutputStatus {
+  // The output's name, as the image declares it.
+  string name = 1;
+  // The SHA-256 of the names and contents of the files the node serves, in lower-case hex; empty
+  // while it serves none, as after a render that failed at boot.
+  string hash = 2;
+  // Why the output's last render or check failed, at a delivery or at boot; empty once one passed.
+  // What the program wrote to standard error is in the node's journal alone.
+  string error = 3;
+}
+
+// The images on the node's ESP and how the running one booted.
+message BootStatus {
+  // The image the node runs.
+  BootImage running = 1;
+  // File name of the UKI the node booted, in the ESP's /EFI/Linux, with its tries counter while
+  // it has one.
+  string entry = 2;
+  // Whether the boot was found healthy and marked good, or not counted by the boot loader at
+  // all; false while the boot loader counts the boot's tries.
+  bool blessed = 3;
+  // The image in the inactive slot that an upgrade staged, or that an upgrade or a rollback made
+  // boot next, as staged_state tells; unset without one.
+  BootImage staged = 4;
+  // The image whose boots used up their tries without being found healthy, from which the node
+  // fell back; unset without one. The failed UKI stays until the next upgrade.
+  BootImage failed = 5;
+  // The last lines chalkd and the health check logged during the failed image's last boot, as
+  // the check recorded them on VAR; empty without that record.
+  repeated string journal = 6;
+  // Why the boot could not be read; empty when it was. The running image's root hash is set when
+  // the kernel command line could be read.
+  string error = 7;
+  // The image RollbackImage boots: the one an upgrade replaced, whose UKI is on the ESP and whose
+  // config slot STATE keeps; unset without one, as after an install, while another image is
+  // staged, or after a fallback.
+  BootImage previous = 8;
+  // The image the last RollbackImage rolled back to, while the node runs it or boots it next; unset
+  // otherwise, and once an upgrade replaced it. A client that rolls back several nodes to one image
+  // knows by it which of them a rollback got there already.
+  BootImage rollback = 9;
+  // Whether the image staged boots next; unspecified without one.
+  SlotState staged_state = 10;
+  // The ID of the boot the node runs, as the kernel's random boot_id gives it, another for each
+  // boot: a client that rebooted the node tells the new boot from the one before by it, also when
+  // both run one image. Empty when it could not be read.
+  string boot_id = 11;
+  // The health of the boot the node runs, as the health check of a boot finds the node now; unset
+  // unless the request asked for it. blessed tells of the boot entry, which stays blessed across
+  // boots and is not counted again; this tells of the boot itself, also of an uncounted one.
+  BootHealth health = 12;
+  // Whether the image staged is the node's known-good image: active and uncounted, as a rollback
+  // from a boot that was not found healthy stages it, while the boot the node runs is counted.
+  // Until that boot is found healthy the node falls back to that image, which keeps the config it
+  // last ran: a delivery leaves its config slot as it is, and config apply --staged refuses other
+  // config for it. False without an image staged.
+  bool staged_known_good = 13;
+}
+
+// The health of the boot a node runs.
+message BootHealth {
+  // Whether the node passes the checks of a boot's health check: chalkd serves, and the check of
+  // the image's flavor decides where it has one, or else the config was applied and no unit of
+  // the boot failed, besides those the image ignores.
+  bool healthy = 1;
+  // Why the node is not healthy; empty when it is.
+  string error = 2;
+  // Whether the boot has settled: systemd finished starting it, the system running or degraded,
+  // and the image's health timeout, the time a counted boot has to become healthy, passed since.
+  // Until then the image's flavor may still be starting; a boot that is not healthy once it
+  // settled is likely to stay so, and a client stops waiting for it once it stays unhealthy for a
+  // while, as a single check of the flavor's services may fail on a healthy node.
+  bool settled = 3;
+}
+
+// The state of the image in the node's inactive slot.
+enum SlotState {
+  // No image is staged.
+  SLOT_STATE_UNSPECIFIED = 0;
+  // The image's store is written and its own checker accepted its config, which STATE keeps in
+  // its config slot; its UKI is on the ESP under a name the boot loader does not boot.
+  // ActivateImage makes it boot next; a reboot boots the running image again.
+  SLOT_STATE_STAGED = 1;
+  // The image boots next: its UKI has its boot entry's name, counted after an upgrade and
+  // uncounted after a rollback from a boot that was not found healthy.
+  SLOT_STATE_ACTIVE = 2;
+}
+
+// An image a UKI on the ESP boots.
+message BootImage {
+  // The verity root hash of the image's store, from the usrhash= of the UKI or, for the running
+  // image, of the kernel command line; it identifies the image.
+  bytes root_hash = 1;
+  // The generation of the UKI's boot entry, from its file name, <image ID>_<generation>.efi;
+  // systemd-boot boots the highest first. Zero when the name gives none or the entry is unknown.
+  uint64 generation = 2;
+  // The git revision the image was built from, as the node's record of the images it installed
+  // names it; empty when it does not know it.
+  string revision = 3;
+  // The git tag the image was built from, as the node's record of the images it installed names
+  // it; empty when it does not know it.
+  string tag = 4;
+}
+
+// What the node trusts of one kind, and what it issues with.
+message TrustStatus {
+  // What is trusted: "cluster CA" on every node and "node issuer" on a node of a cluster; a
+  // flavor adds what it trusts, such as a CA its images declare.
+  string name = 1;
+  // The SHA-256 fingerprints of what is trusted, in lower-case hex: of certificates and of public
+  // keys in DER, and of encryption keys hashed apart from both. The one that issues or signs
+  // comes first.
+  repeated string fingerprints = 2;
+  // The fingerprint of the value the node issues, signs or encrypts with; empty where it does
+  // none of these.
+  string issuing = 3;
+}
+
+// A certificate the node holds or issues with.
+message CertificateStatus {
+  // What the certificate is: "node" and "cluster CA" on every node, "node issuer" on a node that
+  // issues node certificates; a flavor adds its own, such as a leaf its images declare.
+  string name = 1;
+  // When the certificate expires; unset when the expiry is unknown.
+  google.protobuf.Timestamp not_after = 2;
+  // Why a renewal fails, such as "renewal failing: <reason>; expires <date>", or a warning, such
+  // as "less than a third of its lifetime remains" or "the node certificate expires on <date>;
+  // this image cannot renew it on its own; run chalkctl node renew <node>"; empty when there is
+  // nothing to do. A command it advises names the node, or says <node> when the node cannot tell
+  // its name.
+  string problem = 3;
+  // The SHA-256 fingerprint of the certificate, in lower-case hex.
+  string fingerprint = 4;
+  // The SHA-256 fingerprint of the certificate that issued it, in lower-case hex; empty when the
+  // node does not hold that one.
+  string issuer = 5;
+  // When the certificate starts to be valid; unset when unknown.
+  google.protobuf.Timestamp not_before = 6;
+  // When the certificate was issued, NotBefore plus the hour every chalkos issuer backdates it by;
+  // unset when unknown.
+  google.protobuf.Timestamp issued_at = 7;
+}
+
+// How the node keeps its clock, as chrony reports it.
+message TimeStatus {
+  // Whether chrony synchronises the clock with a server.
+  bool synchronised = 1;
+  // The server the clock follows.
+  string source = 2;
+  // How far the clock is from the server's time, in seconds; positive when it is ahead.
+  double offset_seconds = 3;
+  // Why chrony's state could not be read; empty when it was.
+  string error = 4;
+  // Whether the node keeps its host's clock and sets none, as on the container platform: chrony's
+  // state is not read, and the other fields are unset.
+  bool host_clock = 5;
+}
+
+// A disk of the node's storage, as the boot's storage setup left it.
+message DiskStatus {
+  // The disk's name in the node's storage: system for the system disk, or the name of the Volume
+  // that has the disk to itself.
+  string name = 1;
+  // Device node the disk was found at, such as /dev/nvme0n1; empty when it was not found.
+  string device = 2;
+  // Why the disk's volumes could not be created or opened at boot; empty when they were.
+  string error = 3;
+}
+
+// A volume of the node's storage.
+message VolumeStatus {
+  // The volume's name: var for VAR, or the name of its Volume document.
+  string name = 1;
+  // Name of the disk the volume is on, as DiskStatus.name gives it.
+  string disk = 2;
+  // Where the config mounts the volume; empty for a volume it leaves unmounted.
+  string mount_point = 3;
+  // Whether the volume's partition exists.
+  bool present = 4;
+  // Whether the volume is mounted at its mount point.
+  bool mounted = 5;
+  // How the volume is encrypted: tpm2, or none.
+  string encryption = 6;
+  // The size of the volume's file system in bytes, while it is mounted; zero otherwise.
+  uint64 size_bytes = 7;
+  // The bytes the volume's file system uses, while it is mounted; zero otherwise.
+  uint64 used_bytes = 8;
+}
+
+// The request of Logs.
+message LogsRequest {
+  // Unit whose journal to stream; empty streams the whole boot.
+  string unit = 1;
+  // Whether the stream goes on with new entries until the client cancels it.
+  bool follow = 2;
+  // How many of the boot's last entries the stream starts with, as journalctl --lines takes it;
+  // zero starts with the boot's first entry.
+  uint32 lines = 3;
+  // Only the lines of the hook call with this ID (CHALKOS_CALL_ID), 8 to 32 lower-case hex
+  // digits; with it, unit is ignored.
+  string call_id = 4;
+}
+
+// A message of the Logs stream.
+message LogsResponse {
+  // One journal entry, as journalctl's short-iso output prints it.
+  string line = 1;
+}
+
+// The request of Reboot.
+message RebootRequest {
+  // Reboot at once, even while a change of the node runs, such as an upgrade, a config delivery or
+  // an install, which the reboot interrupts. Without it the node waits a few seconds for the
+  // change to end and otherwise refuses the reboot with ABORTED, naming the change.
+  bool force = 1;
+}
+
+// The response of Reboot, which the node sends before it reboots.
+message RebootResponse {}
+
+// A message of the Upgrade stream: the header first, then the image's chunks.
+message UpgradeRequest {
+  oneof message {
+    // The upgrade's header, in the stream's first message.
+    UpgradeHeader header = 1;
+    // The next bytes of the image's parts, in every message after the first.
+    ImageChunk chunk = 2;
+  }
+}
+
+// What an upgrade delivers: the image and, optionally, the node's config for it.
+message UpgradeHeader {
+  // The image to install. The node refuses another ID or platform than its own, and an image that
+  // names a boot loader: an upgrade leaves the boot loader as it is.
+  ImageHeader image = 1;
+  // Whether the node reboots into the image once it is installed.
+  bool reboot = 2;
+  // The node's config for the image, as ApplyConfigRequest.config holds it. The node checks it
+  // against the image's schemas and change rules as ApplyConfig does: it refuses what the rules
+  // refuse, such as a storage change that takes a reset or a reinstall, makes the storage changes
+  // they accept, such as a new volume, at once, and keeps the config in the image's config slot.
+  // Empty takes the node's pending config, which ApplyConfigRequest.staged keeps, or without one
+  // carries the running image's config over, checked against the image the same way. Once the
+  // upgrade staged the image, and activated it unless stage_only is set, the node drops its pending
+  // config, used or not; an upgrade that fails keeps it. Only the admin role may set it.
+  string config = 3;
+  // Recovery key or password enrolled on the encrypted volumes the config adds, as
+  // ApplyConfigRequest.fallback_secret is; required when it adds one and the node's fallback is
+  // not none. Only the admin role may set it.
+  string fallback_secret = 4;
+  // Where the node takes the image's parts from. Absent, they follow the header as chunks; for
+  // an image in a registry, the node pulls them and the request carries nothing after the header.
+  ImageSource source = 5;
+  // Whether the node stops once the image is staged: its store written, its config checked by
+  // the image's own checker and kept in its config slot, its UKI on the ESP under a name the
+  // boot loader does not boot. ActivateImage makes it boot next. An image that boots next
+  // already stays so. The node refuses it together with reboot.
+  bool stage_only = 6;
+}
+
+// The response of Upgrade.
+message UpgradeResponse {
+  // Whether the node runs the image already, so nothing changed.
+  bool already_installed = 1;
+  // The file name of the UKI that boots the image next, with its tries; while the image is
+  // staged alone, the name its UKI has until ActivateImage.
+  string entry = 2;
+  // Whether the node reboots into the image.
+  bool rebooting = 3;
+  // Whether the inactive slot held the image already, staged or active, as an earlier upgrade
+  // with stage_only or without a reboot left it; the image was not written again, and the config
+  // the upgrade carries, or the running image's, replaced the config kept for it.
+  bool already_staged = 4;
+  // What the upgrade did with the config the node held pending as it began; unset when it held
+  // none.
+  PendingOutcome pending = 5;
+  // Whether the image boots next; false while it is staged alone, as stage_only leaves it.
+  bool active = 6;
+}
+
+// What an upgrade did with the node's pending config.
+message PendingOutcome {
+  // The pending config's version.
+  string version = 1;
+  // Whether the image took it, the upgrade's config replaced it, or the node keeps it.
+  PendingFate fate = 2;
+}
+
+// The fate of a pending config in an upgrade.
+enum PendingFate {
+  // No fate; chalkd never reports it.
+  PENDING_FATE_UNSPECIFIED = 0;
+  // The image boots next with it, which it checked first, and the node dropped it.
+  PENDING_FATE_TAKEN = 1;
+  // The image boots next with the config the upgrade carried, and the node dropped it.
+  PENDING_FATE_REPLACED = 2;
+  // The node keeps it for a later upgrade: the upgrade wrote no config slot, as for an image the
+  // node runs already or the known-good image a rollback staged with the config it last ran, or
+  // the node failed to remove it, which its journal records.
+  PENDING_FATE_KEPT = 3;
+}
+
+// The request of Diagnostics.
+message DiagnosticsRequest {}
+
+// The response of Diagnostics.
+message DiagnosticsResponse {
+  // The image's diagnostics, in name order.
+  repeated Diagnostic diagnostics = 1;
+}
+
+// A diagnostic the image declares.
+message Diagnostic {
+  // Name RunDiagnostic takes, such as "route-get".
+  string name = 1;
+  // One sentence on what the diagnostic shows.
+  string description = 2;
+  // Its parameters: those a call must give, then the others, each in the order its command names
+  // them.
+  repeated DiagnosticParameter parameters = 3;
+  // Least role that runs it: reader, operator or admin.
+  string role = 4;
+  // How long it may run before systemd stops it, such as "10s".
+  string timeout = 5;
+}
+
+// A parameter of a diagnostic.
+message DiagnosticParameter {
+  // Name the arguments of RunDiagnostic give it by.
+  string name = 1;
+  // What its value is: address, prefix, hostname, interface, int, enum or pattern.
+  string type = 2;
+  // One sentence on the value.
+  string description = 3;
+  // Whether a call may leave it out.
+  bool optional = 4;
+  // The value it takes when a call leaves it out; empty when leaving it out drops the arguments
+  // of the command that name it.
+  string default_value = 5;
+  // Least value of an int parameter, when it has one.
+  optional int64 min = 6;
+  // Greatest value of an int parameter, when it has one.
+  optional int64 max = 7;
+  // The values of an enum parameter.
+  repeated string values = 8;
+  // The RE2 regular expression a pattern parameter's value matches whole.
+  string regex = 9;
+}
+
+// The request of RunDiagnostic.
+message RunDiagnosticRequest {
+  // Name of the diagnostic, as Diagnostics lists it.
+  string name = 1;
+  // The value of each parameter given, by parameter name.
+  map<string, string> arguments = 2;
+}
+
+// A message of the RunDiagnostic stream: output as the command prints it, then how it ended.
+message RunDiagnosticResponse {
+  oneof output {
+    // Bytes the command printed on standard output.
+    bytes stdout = 1;
+    // Bytes the command printed on standard error.
+    bytes stderr = 2;
+    // How the command ended; the stream's last message.
+    DiagnosticExit exit = 3;
+  }
+}
+
+// How a diagnostic's command ended.
+message DiagnosticExit {
+  // Its exit status, while stopped is empty.
+  int32 code = 1;
+  // Why the command ended without exiting by itself, else empty: "timeout" once it ran longer
+  // than the diagnostic's timeout, "output-limit" once it printed more than 1 MiB, of which the
+  // stream holds the first 1 MiB, or systemd's result of its unit, such as "signal".
+  string stopped = 2;
+}
+
+// The request of EnrollSecureBoot: the signed updates of db, KEK and PK, each an
+// EFI_VARIABLE_AUTHENTICATION_2 descriptor followed by EFI signature lists, as SetVariable takes
+// it without the attributes.
+message EnrollSecureBootRequest {
+  // The update of db, appended, signed by a certificate of the KEK update: certificates, and
+  // SHA-256 digests of images such as option ROMs.
+  bytes db = 1;
+  // The update of KEK, appended, signed by the PK update's certificate.
+  bytes kek = 2;
+  // The update of PK, signed by its own certificate.
+  bytes pk = 3;
+  // Write the keys even if Secure Boot would refuse the boot loader or UKI the node booted, or a
+  // driver measured into PCR 2, under them.
+  bool force = 4;
+}
+
+// The response of EnrollSecureBoot, which the node sends before it reboots.
+message EnrollSecureBootResponse {
+  // The subjects of the X.509 certificates in db before the update, then its SHA-256 digests of
+  // images, each as sha256:<hex>.
+  repeated string db_before = 1;
+  // The subjects of the X.509 certificates in db after the update, then its SHA-256 digests of
+  // images, each as sha256:<hex>.
+  repeated string db_after = 2;
+  // The subjects of the X.509 certificates in KEK before the update.
+  repeated string kek_before = 3;
+  // The subjects of the X.509 certificates in KEK after the update.
+  repeated string kek_after = 4;
+  // Why the node did not check that Secure Boot allows the drivers measured into PCR 2 under the
+  // new db, else empty: as a rule, the machine has no TPM, so no event log lists them, or its
+  // event log holds no SHA-256 digests.
+  string drivers_unchecked = 5;
+}
+
+// The request of SecureBootDrivers.
+message SecureBootDriversRequest {}
+
+// The response of SecureBootDrivers.
+message SecureBootDriversResponse {
+  // The drivers measured into PCR 2, in the order the firmware loaded them.
+  repeated SecureBootDriver drivers = 1;
+  // Why the node has no event log to read the drivers from, else empty: as a rule, the machine
+  // has no TPM, or its event log holds no SHA-256 digests.
+  string no_event_log = 2;
+}
+
+// A UEFI driver the firmware measured into PCR 2.
+message SecureBootDriver {
+  // The SHA-256 Authenticode digest of the driver's image.
+  bytes sha256 = 1;
+  // Where the firmware found the image, as UEFI writes device paths, such as
+  // PciRoot(0x0)/Pci(0x3,0x0)/Offset(0x10a00,0x2f9ff), or the size of a path of other nodes.
+  string device_path = 2;
+}
+
+// The request of Shutdown.
+message ShutdownRequest {
+  // Power off at once, even while a change of the node runs, as RebootRequest.force reboots.
+  bool force = 1;
+}
+
+// The response of Shutdown, which the node sends before it powers off.
+message ShutdownResponse {}
+
+// The request of Fence: the token is the chalkos-fence header.
+message FenceRequest {
+  // Remove the node's fence instead of raising it. Only the console may.
+  bool clear = 1;
+}
+
+// The response of Fence.
+message FenceResponse {
+  // The fence the node holds once it admitted the request.
+  Fence fence = 1;
+}
+
+// The newest fencing token a node accepted: calls that change it with an older one are refused.
+message Fence {
+  // The cluster the token's executor runs, such as "lab"; for messages. Generations alone order
+  // tokens, so a newer token of another cluster replaces it.
+  string cluster = 1;
+  // The token's generation; higher is newer.
+  uint64 generation = 2;
+  // When the node first accepted the token.
+  google.protobuf.Timestamp accepted = 3;
+  // Who sent it, from the chalkos-executor header, such as "chalkctl/alice@x1#3f9a". A call with
+  // the same generation passes only from this executor.
+  string executor = 4;
+}
+
+// The state of a live config activation.
+enum ActivationState {
+  // Not reported.
+  ACTIVATION_STATE_UNSPECIFIED = 0;
+  // The node could not read its activation record.
+  ACTIVATION_STATE_UNKNOWN = 1;
+  // No activation is recorded for the config the running image's slot stores.
+  ACTIVATION_STATE_UNRECORDED = 2;
+  // chalkd is activating the target version now.
+  ACTIVATION_STATE_IN_PROGRESS = 3;
+  // The activation stopped part way, as when chalkd or the node stopped during it.
+  ACTIVATION_STATE_INTERRUPTED = 4;
+  // The activation failed at its failed step.
+  ACTIVATION_STATE_FAILED = 5;
+  // The target version is activated.
+  ACTIVATION_STATE_COMPLETE = 6;
+}
+
+// The latest live config delivery and the last version whose live activation finished.
+message ConfigActivation {
+  // The version that the latest delivery attempted to activate.
+  string target_version = 1;
+  // The last completed version, empty when none was recorded.
+  string completed_version = 2;
+  // The state of the latest delivery's activation.
+  ActivationState state = 3;
+  // The latest activation step started, if any.
+  string step = 4;
+  // The first recorded failed step, if any.
+  string failed_step = 5;
+  // The completed version was recorded before this boot.
+  bool from_earlier_boot = 6;
+  // The latest attempted delivery was recorded before this boot.
+  bool attempt_from_earlier_boot = 7;
+  // chalkd could not write the record the last time it tried, so it may tell of an earlier
+  // delivery or of none; the journal says why.
+  bool unwritten = 8;
+}
+
+// A section of the status the node could not read.
+message SectionError {
+  // The section, in a few words, such as "storage" or "failed units".
+  string section = 1;
+  // Why the node could not read it.
+  string message = 2;
+}
+
+// Why the node refused a request, where a client acts on more than the code. chalkd attaches it to
+// the error. Clients match on domain and reason, never on the message. The node's own reasons:
+//
+//   - chalkos.dev/TRIAL_RECORD_UNREADABLE: the record of the config's trial cannot be read. The
+//     node refuses other changes until RollbackConfig restores the previous config, which removes
+//     the record. The code is FAILED_PRECONDITION.
+//   - chalkos.dev/CONFIG_REFUSED: the image refused the config itself, and the request fails the
+//     same way until the config or the image changes: the image's schemas or translation do not
+//     accept the set, its change rules are not met, or one of its validators or outputs reports
+//     refusals of the documents. The code is INVALID_ARGUMENT for a set the schemas or translation
+//     refuse and FAILED_PRECONDITION otherwise.
+//   - chalkos.dev/INSTALLED_AND_REBOOTS: the node accepted an install and reboots into it.
+//     Install and EnrollSecureBoot refuse so with FAILED_PRECONDITION until the node answers from
+//     the installed image.
+//   - chalkos.dev/STALE_FENCE: the call's chalkos-fence header names an older token than the node
+//     accepted, or the same token from another executor or without a chalkos-executor header.
+// Metadata: fence (the call's token), accepted (the node's) and acceptedAt (RFC
+//     3339). The code is FAILED_PRECONDITION.
+//   - chalkos.dev/FENCE_REQUIRED: the call changes the node and carries no chalkos-fence header
+//     while the node holds a token. Metadata: accepted and acceptedAt. The code is
+//     FAILED_PRECONDITION.
+//   - chalkos.dev/HOOK_FAILED: a hook failed rather than answered: its program exited non-zero,
+//     timed out, printed more than 1 MiB or no response, or answered against its schema.
+//     Metadata: hook and callId. The code is INTERNAL.
+//   - chalkos.dev/HOOK_ARGS: a call named no hook of the image's hook table, its call ID is not 8
+//     to 32 lower-case hex digits, its arguments do not match the hook's schema, a write hook's
+//     call names no run or step, or one too long or not valid as a name, or the step holds the
+//     result of another hook. Metadata: hook. The code is INVALID_ARGUMENT.
+//   - chalkos.dev/NOT_AN_ISSUER: the node holds no node issuer its trust issues with, so it signs
+//     no node certificate. The code is FAILED_PRECONDITION.
+//   - chalkos.dev/BAD_CERTIFICATE_REQUEST: a certificate request does not parse, is not signed
+//     with its key, or is for another key than ECDSA P-256. The code is INVALID_ARGUMENT.
+//   - chalkos.dev/NOT_ISSUABLE: the node's trust issues no certificate for the name: it is
+//     retired, or its revocation cutoff lies after now. The code is PERMISSION_DENIED.
+//   - chalkos.dev/UNSUPPORTED_ON_PLATFORM: the node's platform cannot do what the call asks, such
+//     as install, upgrade or reboot on the container platform, which need a disk, firmware or a
+//     reboot of the node's own. The code is FAILED_PRECONDITION.
+//   - chalkos.dev/DELIVERY_BUSY: the image's delivery check answered that the node cannot take
+//     the delivery yet; nothing changed. Metadata: hook and retryAfter, a Go duration after which
+//     to deliver again. The code is ABORTED.
+//   - storage.chalkos.dev/NO_FALLBACK_SECRET: a new TPM2-encrypted volume needs the fallback
+//     secret, and the request sent none.
+//
+// Every refusal by an image's own checks, and by chalkd's own check that a new encrypted volume
+// has the fallback secret, carries the metadata configRefused "true": its reason is CONFIG_REFUSED
+// or the one its failed change rule names, such as storage.chalkos.dev/NO_FALLBACK_SECRET. A rule
+// that cannot be evaluated, a fact that cannot be loaded and a program that fails without saying
+// what it refuses carry no reason.
+message ReasonDetail {
+  // chalkos.dev for the node's own reasons, a flavor's API group for its reasons, and a kind's API
+  // group for the reasons of its change rules.
+  string domain = 1;
+  // UPPER_SNAKE_CASE, unique within the domain, such as TRIAL_RECORD_UNREADABLE.
+  string reason = 2;
+  // Facts a client may print or act on, such as configRefused. Keys are camelCase.
+  map<string, string> metadata = 3;
+}

@@ -1,0 +1,147 @@
+package e2e
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	nodev1 "github.com/chalkos-dev/chalkos/pkg/api/node/v1"
+	"github.com/chalkos-dev/chalkos/pkg/lab"
+	"github.com/chalkos-dev/chalkos/pkg/lab/labtest"
+)
+
+// chalkdEnv is what tests that talk to chalkd need besides the firmware and an image.
+var chalkdEnv = []string{"CHALKLAB_CHALKCTL", "CHALKLAB_SECRETS", "CHALKLAB_FIXTURES"}
+
+// node is a VM whose chalkd is reachable from the host.
+type node = labtest.Node
+
+// startNode boots a VM with a user-mode NIC that forwards a host port to chalkd, besides the
+// forwards the configuration has.
+func startNode(t testing.TB, c lab.VMConfig) *node {
+	t.Helper()
+	port, err := lab.FreePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Forwards = append([]lab.Forward{{Host: port, Guest: 50000}}, c.Forwards...)
+	return &node{VM: bootVM(t, c), Addr: fmt.Sprintf("127.0.0.1:%d", port)}
+}
+
+// The node helpers of package labtest, under the names the tests use.
+var (
+	readSecrets            = labtest.ReadSecrets
+	clientCertificate      = labtest.ClientCertificate
+	issueClientCertificate = labtest.IssueClientCertificate
+	chalkdInfo             = labtest.ChalkdInfo
+	dialNode               = labtest.DialNode
+	dialInstalled          = labtest.DialInstalled
+	waitForNode            = labtest.WaitForNode
+	installedNodeAnswers   = labtest.InstalledNodeAnswers
+	info                   = labtest.Info
+)
+
+// waitForChalkd polls chalkd until it answers Info, as a node in maintenance mode does once it
+// booted, and returns the answer.
+func waitForChalkd(t *testing.T, n *node, timeout time.Duration) *nodev1.InfoResponse {
+	t.Helper()
+	info, err := chalkdInfo(n, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+// chalkctl runs the chalkctl binary for the node, or for the cluster when n is nil, against the
+// test cluster, with the named cluster files of the fixtures, or none for "", as chalkctl client
+// new takes none.
+func chalkctl(t *testing.T, n *node, fleetName string, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return chalkctlContext(ctx, t, n, fleetName, args...)
+}
+
+// chalkctlContext is chalkctl ended when ctx is.
+func chalkctlContext(ctx context.Context, t *testing.T, n *node, fleetName string, args ...string) (string, error) {
+	t.Helper()
+	fleet := ""
+	if fleetName != "" {
+		fleet = fleetPath(fleetName)
+	}
+	return labtest.ChalkctlAtContext(ctx, t, n, fleet, args...)
+}
+
+// chalkctlWith runs chalkctl for the node, or for the cluster when n is nil, with a client file
+// instead of the secrets file, which chalkctl refuses beside it.
+func chalkctlWith(t *testing.T, n *node, fleetName, config string, args ...string) (string, error) {
+	t.Helper()
+	args = append(args, "--file", fleetPath(fleetName), "--client", config)
+	if n != nil {
+		args = append(args, "--address", n.Addr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Getenv("CHALKLAB_CHALKCTL"), args...)
+	// No secrets file is at hand.
+	cmd.Dir = t.TempDir()
+	return runLogged(t, cmd)
+}
+
+// installInPlace waits for the node's maintenance boot and installs it in place.
+func installInPlace(t *testing.T, n *node, name string) {
+	t.Helper()
+	if err := install(t, n, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// install is installInPlace for other goroutines than the test's: it only logs to t.
+func install(t *testing.T, n *node, name string) error {
+	return installFrom(t, n, name, "base")
+}
+
+// installFrom installs the node as the named cluster files of the fixtures defines it.
+func installFrom(t *testing.T, n *node, name, fleetName string) error {
+	info, err := chalkdInfo(n, 5*time.Minute)
+	if err != nil {
+		return err
+	}
+	if info.Mode != nodev1.Mode_MODE_MAINTENANCE {
+		return fmt.Errorf("node %s is in mode %v, want maintenance", name, info.Mode)
+	}
+	if _, err := chalkctl(t, n, fleetName, "install", name, "--insecure"); err != nil {
+		return fmt.Errorf("install %s: %w", name, err)
+	}
+	return nil
+}
+
+var fingerprintRE = regexp.MustCompile(`certificate fingerprint ([0-9a-f]{64})`)
+
+// refusesAnonymous reports nil once chalkd refuses a client without a certificate with TLS's
+// certificate required alert. In TLS 1.3 the client's handshake ends before chalkd checks for a
+// certificate, so a call sees the alert only as a broken connection at times; this reads it on a
+// connection of its own. Any other answer is tried again until the timeout, and then returned.
+func refusesAnonymous(n *node, timeout time.Duration) error {
+	return poll(timeout, 2*time.Second, func() error {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", n.Addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		if _, err = conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "remote error: tls: certificate required") {
+			return fmt.Errorf("chalkd at %s did not refuse a client without a certificate: %v", n.Addr, err)
+		}
+		return nil
+	})
+}

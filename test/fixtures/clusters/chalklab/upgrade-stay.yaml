@@ -1,0 +1,21 @@
+# The main cluster with chalklab on the upgrade image of the e2e upgrade test, with a Farewell
+# whose message the upgrade image's output farewell refuses in its check: config its schema and
+# chalkctl validate accept, which only the image's renderers refuse.
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: Cluster
+metadata: {name: test}
+spec:
+  flavor: chalktest
+  images:
+    test-upgrade-metal: {source: {directory: images/test-upgrade-metal}}
+  files: [cluster/*.yaml]
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: MachinePool
+metadata: {name: test}
+spec:
+  clusterRef: {name: test}
+  imageName: test-upgrade-metal
+  machines:
+    chalklab:
+      files: [nodes/chalklab/greeting-token.yaml, nodes/chalklab/manifest.yaml, nodes/chalklab/system.yaml, nodes/chalklab/greeting.yaml, nodes/chalklab/farewell-stay.yaml]

@@ -1,0 +1,20 @@
+# The cluster files of one server: its cluster, which runs no flavor, with its image, and its
+# config file. %CHALKOS 1 keeps kubectl from applying the file; chalkctl strips it.
+%CHALKOS 1
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: Cluster
+metadata: {name: extensions}
+spec:
+  images:
+    # nix build .#node-metal -o images/node-metal puts the image here.
+    node-metal: {source: {directory: images/node-metal}}
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: MachinePool
+metadata: {name: servers}
+spec:
+  clusterRef: {name: extensions}
+  imageName: node-metal
+  machines:
+    server1: {address: 192.0.2.10, files: [nodes/server1.yaml]}

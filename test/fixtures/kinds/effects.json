@@ -1,0 +1,60 @@
+{
+  "chrony": {
+    "hint": null,
+    "kinds": [],
+    "outputs": [
+      "chrony"
+    ],
+    "reload": [],
+    "restart": [],
+    "run": [
+      "chalkd",
+      "chrony-reload-sources"
+    ],
+    "start": false,
+    "when": ""
+  },
+  "chrony-dhcp": {
+    "hint": null,
+    "kinds": [],
+    "outputs": [],
+    "reload": [],
+    "restart": [
+      "chalkos-chrony-dhcp.service"
+    ],
+    "run": [],
+    "start": false,
+    "when": "cel.bind(d, ((\"time.chalkos.dev/v1alpha1\" in config && \"TimeSync\" in config[\"time.chalkos.dev/v1alpha1\"]) ? config[\"time.chalkos.dev/v1alpha1\"].TimeSync : {}), d.map(n, d[n].spec)) != cel.bind(d, ((\"time.chalkos.dev/v1alpha1\" in oldConfig && \"TimeSync\" in oldConfig[\"time.chalkos.dev/v1alpha1\"]) ? oldConfig[\"time.chalkos.dev/v1alpha1\"].TimeSync : {}), d.map(n, d[n].spec))"
+  },
+  "links": {
+    "after": [
+      "networkd"
+    ],
+    "hint": null,
+    "kinds": [
+      "Link"
+    ],
+    "outputs": [],
+    "reload": [],
+    "restart": [
+      "chalkos-links.service"
+    ],
+    "run": [],
+    "start": true,
+    "when": ""
+  },
+  "networkd": {
+    "hint": null,
+    "kinds": [],
+    "outputs": [
+      "networkd"
+    ],
+    "reload": [
+      "systemd-networkd.service"
+    ],
+    "restart": [],
+    "run": [],
+    "start": false,
+    "when": ""
+  }
+}

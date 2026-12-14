@@ -1,0 +1,4 @@
+{"chrony":{"kinds":[],"outputs":["chrony"],"reload":[],"restart":[],"run":["chalkos-chrony-reload-sources"],"start":false,"when":""},"networkd":{"kinds":[],"outputs":["networkd"],"reload":["systemd-networkd.service"],"restart":[],"run":[],"start":false,"when":""},
+"chalkd-share":{"kinds":[],"outputs":[],"reload":["image.service"],"restart":[],"run":[],"start":false,"when":"facts.share != oldFacts.share"},
+"demo":{"kinds":["Host"],"outputs":[],"reload":[],"restart":["demo.service","demo-agent.service"],"run":[],"start":true,"when":"cel.bind(d, config[\"storage.chalkos.dev/v1alpha1\"].Volume, d) != cel.bind(d, oldConfig[\"storage.chalkos.dev/v1alpha1\"].Volume, d) || facts.peer != oldFacts.peer || facts.share != oldFacts.share"},
+"chalkd-peer":{"kinds":[],"outputs":[],"reload":[],"restart":["image.service"],"run":[],"start":false,"when":"facts.peer != oldFacts.peer"}}

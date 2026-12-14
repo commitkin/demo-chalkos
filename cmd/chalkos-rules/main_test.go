@@ -1,0 +1,251 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// greeting is a Greeting kind's schema whose field and kind rules are given.
+func greeting(fieldRules, kindRules string) string {
+	return `{"type": "object", "properties": {"apiVersion": {"const": "greeting.example.org/v1alpha1"},
+	  "spec": {"type": "object", "properties": {"message": {"type": "string", "x-chalkos-rules": ` + fieldRules + `}}}},
+	  "x-chalkos-kind": {"group": "greeting.example.org", "version": "v1alpha1", "kind": "Greeting", "multiple": false, "rules": ` + kindRules + `}}`
+}
+
+// effect is an effects.json whose effect greeter restarts greeter.service when the rule given
+// holds, and reloads it when the second holds.
+func effect(restart, reload string) string {
+	return `{"greeter": {"when": "` + restart + `", "restart": ["greeter.service"]},
+	  "greeter-reload": {"when": "` + reload + `", "reload": ["greeter.service"]}}`
+}
+
+// image lays out an image's files as its build does, with the unit greeter.service.
+func image(t *testing.T, files map[string]string) string {
+	t.Helper()
+	d := t.TempDir()
+	writeFiles(t, d, files)
+	return d
+}
+
+func files(schema, facts, effects string) map[string]string {
+	return map[string]string{
+		"schemas/greeting.example.org_v1alpha1_Greeting.json": schema,
+		"facts.json":              facts,
+		"effects.json":            effects,
+		"units/greeter.service":   "[Service]\n",
+		"units/multi-user.target": "",
+	}
+}
+
+const (
+	lock      = `{"lock": {"file": "/run/lock.json"}, "share": {"file": "/state/share.json"}}`
+	fieldRule = `[{"rule": "facts.lock == null || self == oldSelf", "message": "locked"}]`
+	kindRule  = `[{"rule": "documents.all(n, size(documents[n].spec.message) <= 120)", "message": "too long"}]`
+)
+
+func TestCheck(t *testing.T) {
+	restarts := effect(`node.name == \"n1\"`, `facts.share != oldFacts.share`)
+	var out bytes.Buffer
+	if err := checkImage(image(t, files(greeting(fieldRule, kindRule), lock, restarts)), &out); err != nil || out.String() != "2 rules and 2 effect rules compile, reading the facts lock, share\n" {
+		t.Errorf("check = %q, %v", out.String(), err)
+	}
+	for name, tc := range map[string]struct{ schema, facts, effects, want string }{
+		"a rule that does not compile":         {greeting(`[{"rule": "self ==", "message": "x"}]`, kindRule), lock, restarts, "Greeting spec.message: rule \"self ==\""},
+		"a misspelt key":                       {greeting(`[{"rule": "true", "mesage": "x"}]`, kindRule), lock, restarts, `unknown field "mesage"`},
+		"an undeclared fact":                   {greeting(`[{"rule": "facts.locked == null", "message": "x"}]`, kindRule), lock, restarts, "reads facts.locked, which the image does not declare; it declares lock, share"},
+		"a costly rule":                        {greeting(fieldRule, `[{"rule": "documents.all(a, documents.all(b, documents.all(c, a + b + c != \"\")))"}]`), lock, restarts, "more than the limit"},
+		"a command outside the store":          {greeting(fieldRule, kindRule), `{"lock": {"command": ["/usr/bin/lock"]}}`, restarts, "is no program of the image's store"},
+		"an unknown input":                     {greeting(fieldRule, kindRule), `{"lock": {"command": ["/nix/store/x/bin/lock"], "inputs": ["token"]}}`, restarts, `there is no input "token"`},
+		"a command that keeps fields":          {greeting(fieldRule, kindRule), `{"lock": {"command": ["/nix/store/x/bin/lock"], "fields": ["kind"]}}`, restarts, "only a file keeps fields"},
+		"a command that hashes":                {greeting(fieldRule, kindRule), `{"lock": {"command": ["/nix/store/x/bin/lock"], "hashOthers": true}}`, restarts, "only a file keeps fields or hashes them"},
+		"an effect rule that does not compile": {greeting(fieldRule, kindRule), lock, effect(`config ==`, `false`), `effect greeter: rule "config =="`},
+		"an effect rule of a kind's variable":  {greeting(fieldRule, kindRule), lock, effect(`false`, `size(documents) > 0`), "undeclared reference to 'documents'"},
+		"an effect rule's undeclared fact":     {greeting(fieldRule, kindRule), lock, effect(`oldFacts.locked == null`, `false`), `effect greeter: rule "oldFacts.locked == null" reads facts.locked, which the image does not declare`},
+		"an undefined unit":                    {greeting(fieldRule, kindRule), lock, `{"e": {"when": "true", "restart": ["bird.service"]}}`, "effect e: the image defines no unit bird.service"},
+		"a unit without its suffix":            {greeting(fieldRule, kindRule), lock, `{"e": {"when": "true", "reload": ["greeter"]}}`, `"greeter" is no unit name, such as bird.service`},
+		"an empty program":                     {greeting(fieldRule, kindRule), lock, `{"e": {"when": "true", "run": [""]}}`, "effect e: the command to run names no program"},
+		"an effect that does nothing":          {greeting(fieldRule, kindRule), lock, `{"e": {"when": "true"}}`, "effect e: it restarts, reloads and runs nothing"},
+		"an effect nothing triggers":           {greeting(fieldRule, kindRule), lock, `{"e": {"restart": ["greeter.service"]}}`, "effect e: it has none of outputs, kinds and when"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := checkImage(image(t, files(tc.schema, tc.facts, tc.effects)), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A rule without message or messageExpression passes the check with a warning that names it.
+func TestCheckWarnsOfARuleWithoutMessage(t *testing.T) {
+	var out bytes.Buffer
+	err := checkImage(image(t, files(greeting(`[{"rule": "self == oldSelf"}]`, kindRule), lock, effect(`false`, `false`))), &out)
+	want := "warning: Greeting spec.message: rule \"self == oldSelf\" has neither message nor messageExpression, so its refusals say only which rule refused; give it a message that says why and what to do instead\n" +
+		"2 rules and 2 effect rules compile, reading the facts none\n"
+	if err != nil || out.String() != want {
+		t.Errorf("check = %q, %v", out.String(), err)
+	}
+}
+
+// A diagnostic chalkd would refuse fails the check, as it would fail chalkd's reading of it.
+func TestCheckRefusesADiagnostic(t *testing.T) {
+	f := files(greeting(fieldRule, kindRule), lock, effect(`false`, `false`))
+	f["diagnostics.json"] = `{"route": {"description": "A route.", "role": "reader", "timeout": "10s",
+	  "command": ["/nix/store/x-iproute2/bin/ip", "route", "show", "table", "{table}"],
+	  "parameters": {"table": {"type": "pattern", "description": "A table.", "regex": "^[a-z$"}}}}`
+	err := checkImage(image(t, f), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "diagnostic route: parameter table: its regex: error parsing regexp") {
+		t.Errorf("err = %v, want one naming the diagnostic's regex", err)
+	}
+}
+
+// A services.json chalkd could not read fails the check, as it would stop chalkd from starting.
+func TestCheckRefusesServices(t *testing.T) {
+	f := files(greeting(fieldRule, kindRule), lock, effect(`false`, `false`))
+	f["services.json"] = `{"greeter.service": {"kinds": "Greeting"}}`
+	err := checkImage(image(t, f), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "services.json") {
+		t.Errorf("err = %v, want one naming services.json", err)
+	}
+}
+
+// storeShell is the shell of the image's store that runs the test's scripts, as the renderer of
+// an image runs from its store.
+func storeShell(t *testing.T) string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err == nil {
+		sh, err = filepath.EvalSymlinks(sh)
+	}
+	if err != nil || !strings.HasPrefix(sh, "/nix/store/") {
+		t.Skipf("no shell of the store: %s, %v", sh, err)
+	}
+	return sh
+}
+
+// withOutput adds to files the output greeting, which renders the Greeting's message by the shell
+// commands given and checks it by check, and the effect greeter on it.
+func withOutput(t *testing.T, files map[string]string, render, check string) map[string]string {
+	t.Helper()
+	sh := storeShell(t)
+	scripts := t.TempDir()
+	os.WriteFile(filepath.Join(scripts, "render"), []byte("set -e\n"+render+"\n"), 0o644)
+	os.WriteFile(filepath.Join(scripts, "check"), []byte("set -e\n"+check+"\n"), 0o644)
+	files["outputs.json"] = `{"greeting": {"inputs": ["Greeting"], "render": ["` + sh + `", "` + filepath.Join(scripts, "render") + `"],
+	  "check": ["` + sh + `", "` + filepath.Join(scripts, "check") + `"], "dir": "/run/chalkos/outputs/greeting", "user": "nobody", "group": "nobody", "mode": "0644"}}`
+	files["effects.json"] = `{"greeter": {"outputs": ["greeting"], "restart": ["greeter.service"]}}`
+	return files
+}
+
+const hello = "apiVersion: greeting.example.org/v1alpha1\nkind: Greeting\nmetadata: {name: g}\nspec: {message: hello}\n"
+
+// The image's build refuses an output it could not run on a node.
+func TestCheckOutputs(t *testing.T) {
+	render := `sed -n 's/.*"message":"\([^"]*\)".*/\1/p' > "$OUT/message"`
+	accepts := `grep -qx hello "$OUT/message"`
+	base := func() map[string]string { return files(greeting(fieldRule, kindRule), lock, "{}") }
+	var out bytes.Buffer
+	if err := checkImage(image(t, withOutput(t, base(), render, accepts)), &out); err != nil || out.String() != "2 rules and 0 effect rules compile, reading the facts lock\n" {
+		t.Fatalf("check = %q, %v", out.String(), err)
+	}
+	// The renderer's and the check's arguments are no programs: a path that is not clean passes.
+	withArgs := withOutput(t, base(), render, accepts)
+	for _, script := range []string{"/render\"", "/check\""} {
+		withArgs["outputs.json"] = strings.Replace(withArgs["outputs.json"], script, strings.TrimSuffix(script, `"`)+` --dir /var/lib/ --at /run//x"`, 1)
+	}
+	if err := checkImage(image(t, withArgs), &bytes.Buffer{}); err != nil {
+		t.Fatalf("check with arguments = %v", err)
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a renderer outside the store": {func() map[string]string {
+			f := withOutput(t, base(), render, accepts)
+			f["outputs.json"] = strings.Replace(f["outputs.json"], storeShell(t), "/bin/sh", 1)
+			return f
+		}(), `output greeting: the renderer "/bin/sh `},
+		"a renderer whose program is not clean": {func() map[string]string {
+			f := withOutput(t, base(), render, accepts)
+			f["outputs.json"] = strings.Replace(f["outputs.json"], "/nix/store/", "/nix/store//", 1)
+			return f
+		}(), `output greeting: the renderer "/nix/store//`},
+		"an output of a withheld kind": {func() map[string]string {
+			f := withBundle(withOutput(t, base(), render, accepts))
+			f["outputs.json"] = strings.Replace(f["outputs.json"], `["Greeting"]`, `["Bundle"]`, 1)
+			return f
+		}(), "output greeting: the image withholds Bundle documents from its programs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := checkImage(image(t, tc.files), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// withBundle adds to files the schema of Bundle, a kind the image withholds from its services.
+func withBundle(files map[string]string) map[string]string {
+	files["schemas/bundle.example.org_v1alpha1_Bundle.json"] = `{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "x-chalkos-kind": {"group": "bundle.example.org", "version": "v1alpha1", "kind": "Bundle", "multiple": true, "withheld": true}}`
+	return files
+}
+
+// withValidator adds to files the validator greeting of the Greeting documents, whose program
+// runs the shell commands given.
+func withValidator(t *testing.T, files map[string]string, commands string) map[string]string {
+	t.Helper()
+	sh := storeShell(t)
+	scripts := t.TempDir()
+	os.WriteFile(filepath.Join(scripts, "validate"), []byte("set -e\n"+commands+"\n"), 0o644)
+	files["validators.json"] = `{"greeting": {"inputs": ["Greeting"], "program": ["` + sh + `", "` + filepath.Join(scripts, "validate") + `"]}}`
+	return files
+}
+
+// The image's build refuses a validator it could not run on a node.
+func TestCheckValidators(t *testing.T) {
+	// The check never runs the validator's program; the image's tests do.
+	validate := `true`
+	base := func() map[string]string { return files(greeting(fieldRule, kindRule), lock, "{}") }
+	var out bytes.Buffer
+	if err := checkImage(image(t, withValidator(t, base(), validate)), &out); err != nil || out.String() != "2 rules and 0 effect rules compile, reading the facts lock\n" {
+		t.Fatalf("check = %q, %v", out.String(), err)
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a withheld kind": {func() map[string]string {
+			f := withBundle(withValidator(t, base(), validate))
+			f["validators.json"] = strings.Replace(f["validators.json"], `["Greeting"]`, `["Bundle"]`, 1)
+			return f
+		}(), "validator greeting: the image withholds Bundle documents from its programs"},
+		"a program outside the store": {func() map[string]string {
+			f := withValidator(t, base(), validate)
+			f["validators.json"] = strings.Replace(f["validators.json"], storeShell(t), "/bin/sh", 1)
+			return f
+		}(), `validator greeting: the program "/bin/sh `},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := checkImage(image(t, tc.files), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The image's node-certificate.json compiles, or its build fails.
+func TestCheckNodeCertificate(t *testing.T) {
+	restarts := effect(`node.name == \"n1\"`, `facts.share != oldFacts.share`)
+	f := files(greeting(fieldRule, kindRule), lock, restarts)
+	f["node-certificate.json"] = `{"renewVia": {"endpoint": "'api'", "port": "chalkd"}}`
+	if err := checkImage(image(t, f), &bytes.Buffer{}); err != nil {
+		t.Errorf("check: %v", err)
+	}
+	f["node-certificate.json"] = `{"renewVia": {"endpoint": "1 + 1", "port": "chalkd"}}`
+	if err := checkImage(image(t, f), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "chalkos.nodeCertificate.renewVia.endpoint") {
+		t.Errorf("check of an expression that gives no string: %v", err)
+	}
+}

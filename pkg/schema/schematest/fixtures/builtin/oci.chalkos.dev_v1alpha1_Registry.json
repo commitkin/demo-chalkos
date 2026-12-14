@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The credentials and transport of an OCI registry host, with which chalkd pulls OS images. A flavor that runs containers may hand them to its container runtime too.",
+  "properties": {
+    "apiVersion": {
+      "const": "oci.chalkos.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "Registry"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "properties": {
+        "ca": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the reader verifies the host's certificate: null trusts the image's system roots; `cluster` trusts the reader's cluster CAs alone, as a node's chalkd, chalkctl with the cluster's secrets or client file, and the chalkos controller hold them; else PEM certificates, which alone verify the host.",
+          "examples": [
+            "cluster"
+          ]
+        },
+        "clientCertificate": {
+          "anyOf": [
+            {
+              "enum": [
+                "cluster"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Certificate the reader presents when the host asks for one: `cluster` presents the reader's certificate of its own cluster CA, a node's certificate from chalkd, an admin certificate from chalkctl and the chalkos controller; null presents none.",
+          "examples": [
+            "cluster"
+          ]
+        },
+        "host": {
+          "description": "Host of a registry or of a mirror's endpoint, as image references and endpoints name it, with its port unless it is 443; an IPv6 address in brackets. chalkd pulls OS images from this host with the Registry's credentials, over plain HTTP when insecure is set.",
+          "examples": [
+            "ghcr.io"
+          ],
+          "pattern": "^(?:([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+])(:[0-9]+)?)$",
+          "type": "string",
+          "x-chalkos-unique": [
+            {
+              "across": "kind",
+              "as": "host",
+              "hint": "give one Registry per host"
+            }
+          ]
+        },
+        "insecure": {
+          "default": false,
+          "description": "Whether chalkd, chalkctl and the chalkos controller reach this host over plain HTTP, with credentials and images unencrypted, and a Mirror may name an http:// endpoint on it. Without it, they read over HTTPS alone, also from private and loopback addresses.",
+          "type": "boolean"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "secretRef": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "secretRef"
+              ],
+              "type": "object",
+              "x-chalkos-ref": {
+                "apiVersion": "chalkos.dev/v1alpha1",
+                "key": true,
+                "kind": "Secret"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Password or token of the user, from a Secret; null pulls anonymously."
+        },
+        "username": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "User chalkd authenticates to the host as, with the password; null pulls anonymously."
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Registry",
+  "type": "object",
+  "x-chalkos-kind": {
+    "group": "oci.chalkos.dev",
+    "kind": "Registry",
+    "multiple": true,
+    "rules": [
+      {
+        "description": "A Registry gives username and password together, or neither.",
+        "messageExpression": "documents.filter(n, (documents[n].spec.username == null) != (documents[n].spec.password == null)).map(n, \"Registry \" + n).join(\", \") + \": give username and password together, or neither to pull anonymously\"",
+        "rule": "documents.all(n, (documents[n].spec.username == null) == (documents[n].spec.password == null))",
+        "takes": "refuse"
+      },
+      {
+        "description": "A Registry's ca is cluster or PEM certificates.",
+        "messageExpression": "documents.filter(n, documents[n].spec.ca != null && documents[n].spec.ca != \"cluster\" && !documents[n].spec.ca.contains(\"-----BEGIN CERTIFICATE-----\")).map(n, \"Registry \" + n + \": ca is \" + documents[n].spec.ca).join(\", \") + \"; give cluster, or the PEM certificates that verify the host\"",
+        "rule": "documents.all(n, documents[n].spec.ca == null || documents[n].spec.ca == \"cluster\" || documents[n].spec.ca.contains(\"-----BEGIN CERTIFICATE-----\"))",
+        "takes": "refuse"
+      }
+    ],
+    "version": "v1alpha1"
+  }
+}

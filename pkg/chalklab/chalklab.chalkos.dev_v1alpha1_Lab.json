@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lab",
+  "description": "The nodes of cluster files that chalklab runs as virtual machines, and their machines.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "chalklab.chalkos.dev/v1alpha1" },
+    "kind": { "const": "Lab" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "description": "The lab's name, by which chalklab keys the lab's state directory, $XDG_STATE_HOME/chalklab/<name>. Two labs on one machine need two names."
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "nodes"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The cluster file of the lab's nodes, or a folder of cluster files, relative to the lab file."
+        },
+        "nodes": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "The VMs of the lab by the names of their nodes in the cluster files.",
+          "propertyNames": { "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mac"],
+            "properties": {
+              "mac": {
+                "type": "string",
+                "pattern": "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$",
+                "description": "MAC address of the VM's NIC on the lab network, which the node's Network document must match."
+              },
+              "memory": {
+                "type": "integer",
+                "minimum": 512,
+                "default": 2048,
+                "description": "Memory of the VM in MiB."
+              },
+              "cpus": { "type": "integer", "minimum": 1, "default": 2, "description": "Number of the VM's virtual CPUs." },
+              "disks": {
+                "type": "array",
+                "minItems": 1,
+                "default": [{ "size": "16G" }],
+                "description": "The VM's disks: the first holds the node's image, the others start empty.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["size"],
+                  "properties": {
+                    "size": {
+                      "type": "string",
+                      "pattern": "^[0-9]+[KMGT]?$",
+                      "description": "Size of the disk in bytes, or with a K, M, G or T suffix, such as 16G."
+                    },
+                    "serial": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                      "description": "Serial number the disk reports to the node, up to 20 letters, digits, _ and -, for a SystemDisk or Volume to select it by."
+                    }
+                  }
+                }
+              },
+              "forwards": {
+                "type": "array",
+                "uniqueItems": true,
+                "description": "TCP ports of the node that the host reaches at a free port on 127.0.0.1 each, which chalklab status lists. The node's chalkd has its own anyway.",
+                "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-chalkos-kind": {
+    "group": "chalklab.chalkos.dev",
+    "version": "v1alpha1",
+    "kind": "Lab",
+    "multiple": false
+  }
+}

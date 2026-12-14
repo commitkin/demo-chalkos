@@ -1,0 +1,94 @@
+package chalkbuild
+
+import (
+	"bytes"
+	"context"
+	"maps"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chalkos-dev/chalkos/pkg/cli/clitest"
+	"github.com/chalkos-dev/chalkos/pkg/image/imagetest"
+	"github.com/chalkos-dev/chalkos/pkg/ociimage"
+	"github.com/chalkos-dev/chalkos/pkg/ociimage/ocitest"
+)
+
+// run runs chalkbuild with the arguments and returns its exit status and output.
+func run(args ...string) (status int, stdout, stderr string) {
+	root := NewCommand()
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(args)
+	status = Execute(context.Background(), root)
+	return status, out.String(), errOut.String()
+}
+
+// Every command is described for its help and the reference pages.
+func TestCommandsDescribed(t *testing.T) {
+	clitest.CheckDescribed(t, NewCommand())
+}
+
+// TestSign signs a copy of an image directory, also into a directory whose parent does not exist
+// yet, and names each disk image it signed.
+func TestSign(t *testing.T) {
+	dir := t.TempDir()
+	key, cert, _ := imagetest.Signer(t, dir, "db")
+	in := filepath.Join(dir, "in")
+	imagetest.Write(t, in, imagetest.Image{Name: "node-metal", Platform: "metal", Seed: "1"})
+	out := filepath.Join(dir, "signed", "node-metal")
+	status, stdout, stderr := run("sign", "--key", key, "--cert", cert, in, out)
+	if status != 0 || stdout != "signed "+filepath.Join(out, "chalkos.raw")+"\n" {
+		t.Errorf("sign = %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+}
+
+// TestSignNeedsCert refuses a sign without --cert as a usage error.
+func TestSignNeedsCert(t *testing.T) {
+	if status, _, stderr := run("sign", "--key", "db.key", "in", "out"); status != 2 || !strings.Contains(stderr, `required flag(s) "cert" not set`) {
+		t.Errorf("sign without --cert = %d, %q", status, stderr)
+	}
+}
+
+// TestOCISignAndPush writes an image directory's layout, signs it into a new layout and pushes
+// that, printing the pushed manifest by digest.
+func TestOCISignAndPush(t *testing.T) {
+	dir := t.TempDir()
+	key, cert, _ := imagetest.Signer(t, dir, "db")
+	in := filepath.Join(dir, "in")
+	img := imagetest.Image{Name: "node-metal", Platform: "metal", Seed: "1"}
+	imagetest.WriteDir(t, in, img)
+	layout := filepath.Join(dir, "oci", "node-metal")
+	if status, stdout, stderr := run("oci", in, layout); status != 0 || !strings.HasPrefix(stdout, "wrote "+layout+", manifest sha256:") {
+		t.Fatalf("oci = %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+	signed := filepath.Join(dir, "signed", "node-metal")
+	if status, stdout, stderr := run("sign", "--key", key, "--cert", cert, layout, signed); status != 0 || !strings.HasPrefix(stdout, "signed "+signed+", manifest sha256:") {
+		t.Fatalf("sign = %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+	signedImg, err := ociimage.ReadLayout(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The manifest carries metadata.json's annotations, and signing keeps them.
+	want := map[string]string{"org.opencontainers.image.revision": "abc123", "org.opencontainers.image.version": "v1"}
+	for name, dir := range map[string]string{"oci": layout, "sign": signed} {
+		img, err := ociimage.ReadLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := img.Manifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(m.Annotations, want) {
+			t.Errorf("the annotations of %s's manifest = %v, want %v", name, m.Annotations, want)
+		}
+	}
+	d, _ := signedImg.Digest()
+	host := ocitest.Registry(t)
+	if status, stdout, stderr := run("push", signed, host+"/chalkos/node-metal:v1"); status != 0 || stdout != host+"/chalkos/node-metal@"+d.String()+"\n" {
+		t.Errorf("push = %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+}

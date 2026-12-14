@@ -1,0 +1,86 @@
+package rules
+
+import (
+	"fmt"
+
+	"cel.dev/cel-go/cel"
+
+	"github.com/chalkos-dev/chalkos/pkg/config"
+)
+
+// An EffectRule is the rule of an effect, as the image's effects.json declares it: a CEL
+// expression that is true when a delivery takes the effect, for a trigger that no output renders.
+type EffectRule struct {
+	// Name is the effect's.
+	Name, When string
+	// Facts are the names of the facts the rule reads, as facts.<name> after the delivery or
+	// oldFacts.<name> before it, sorted.
+	Facts []string
+
+	program cel.Program
+}
+
+// Where names the effect the rule decides.
+func (e *EffectRule) Where() string {
+	return "effect " + e.Name
+}
+
+// CompileEffect compiles when, the rule of the effect name. It sees config, oldConfig and node,
+// and each fact it names as facts.<name> after the delivery and oldFacts.<name> before it.
+func CompileEffect(name, when string) (*EffectRule, error) {
+	e := &EffectRule{Name: name, When: when}
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%s: rule %q: %s", e.Where(), when, fmt.Sprintf(format, args...))
+	}
+	base, err := newEnv("config", "oldConfig")
+	if err != nil {
+		return nil, err
+	}
+	env, parsed, facts, err := parseRule(base, []string{"facts", "oldFacts"}, when)
+	if err != nil {
+		return nil, fail("%v", err)
+	}
+	e.Facts = facts
+	if e.program, _, err = program(env, parsed[0], cel.BoolType, estimator{}); err != nil {
+		return nil, fail("%v", err)
+	}
+	return e, nil
+}
+
+// EffectInput is what effects are evaluated against once a delivery is applied: the config the
+// node runs and the config it ran before, each with its schema defaults; the node's name; and the
+// node's facts after the delivery and before it.
+type EffectInput struct {
+	Documents, Old config.Redacted
+	// Node is the node's name, which effects read as node.name; they read the static addresses
+	// of Documents as node.addresses.
+	Node            string
+	Facts, OldFacts Facts
+}
+
+// Due returns the effects that are due for in, in order. An effect whose rule fails to evaluate
+// is due too, so a unit restarts once more than needed rather than run on config it has not read;
+// errs say why.
+func Due(effects []*EffectRule, in EffectInput) (due []*EffectRule, errs []error) {
+	cfg, oldCfg := ConfigOf(in.Documents), ConfigOf(in.Old)
+	node := nodeOf(in.Node, in.Documents.Documents())
+	for _, e := range effects {
+		ok, err := e.evaluate(cfg, oldCfg, node, in.Facts, in.OldFacts)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.Where(), err))
+			ok = true
+		}
+		if ok {
+			due = append(due, e)
+		}
+	}
+	return due, errs
+}
+
+func (e *EffectRule) evaluate(cfg, oldCfg, node map[string]any, facts, oldFacts Facts) (bool, error) {
+	vars := map[string]any{"config": cfg, "oldConfig": oldCfg, "node": node}
+	var factErr error
+	bindFacts(vars, "facts", e.Facts, facts, &factErr)
+	bindFacts(vars, "oldFacts", e.Facts, oldFacts, &factErr)
+	return evalBool(e.program, vars, "a rule", nil, &factErr)
+}

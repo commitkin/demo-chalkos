@@ -1,0 +1,96 @@
+# A descriptor for the fixture hook program's chalktest flavor and orchestration tests of it, a
+# reboot, a disruption and a rotation of the material group fixture, for the image-tests check. No
+# e2e image carries it: their runs stay without one, and their secrets without the group.
+{
+  chalkosLib,
+  config,
+  ...
+}:
+let
+  inherit (chalkosLib) cel on;
+  inherit (config.chalkos) hooks;
+in
+{
+  chalkos.orchestration = {
+    roles.member = cel "true";
+    order = [
+      {
+        select = cel "true";
+        maxParallel = 1;
+      }
+    ];
+    phases = {
+      beforeReboot.gates = [
+        (hooks.echo.on (on.anyOf (cel "node.name != target.name")) {
+          args.message = cel "target.name";
+        })
+      ];
+      afterReboot.actions = [ (hooks.settle.on on.target { completion = true; }) ];
+      # chalkctl node remove settles on another node about the one it removes; a revocation
+      # echoes a retired name on one node.
+      remove.actions = [
+        (hooks.settle.on (on.anyOf (cel "node.name != target.name")) { })
+      ];
+      revoke.actions = [
+        (hooks.echo.on (on.anyOf (cel "true")) {
+          when = cel "entry.retired";
+          args.message = cel "entry.name";
+        })
+      ];
+    };
+    # The first node by name bootstraps the cluster, whose ID is the name echo answers with; the
+    # others join one at a time.
+    bootstrap = {
+      select = cel "true";
+      actions = [ (hooks.echo.on on.target { args.message = cel "'bootstrap'"; }) ];
+      clusterId = cel "string(steps.echo.facts.self)";
+    };
+    join = {
+      order = [
+        {
+          select = cel "true";
+          maxParallel = 1;
+        }
+      ];
+      joined = cel "true";
+    };
+    # Every node takes each phase in turn: settle runs after its delivery, and the node counts
+    # once echo answers on it. The finish waits ten minutes after the switch and for echo on one
+    # node.
+    rotations.fixture = {
+      hooks = [ hooks.settle ];
+      gate = hooks.echo.on on.target { args.message = cel "rotation.phase"; };
+      finishAfter = cel "duration('10m')";
+      finishGuards.echoed = hooks.echo.on (on.anyOf (cel "true")) { args.message = cel "'finish'"; } // {
+        expectWithin = "10m";
+      };
+    };
+  };
+
+  chalkos.secrets = {
+    materials = {
+      fixtureCA = {
+        type = "x509-ca";
+        subject.commonName = "chalktest fixture";
+        group = "fixture";
+      };
+      fixtureKey = {
+        type = "random";
+        group = "fixture";
+      };
+    };
+    shares = [
+      {
+        to = cel "true";
+        key = [
+          "fixtureCA"
+          "fixtureKey"
+        ];
+      }
+    ];
+  };
+
+  # The fixture's reboot and disruption of node-1, rotation of its material and bring-up from
+  # nothing, as the scenarios of ./orchestration run them.
+  chalkos.tests.fixture-orchestration = chalkosLib.simulation { scenarios = ./orchestration; };
+}

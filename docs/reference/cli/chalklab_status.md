@@ -1,0 +1,30 @@
+---
+title: "chalklab status"
+description: "Show the lab's VMs, ports and files"
+---
+
+# chalklab status
+
+```sh
+chalklab status [flags]
+```
+
+Shows the lab's supervisor, each VM with whether it runs, the forwarded port of its chalkd,
+the further ports its lab file forwards, as GUEST=HOST, and its console log, and the paths of the
+lab's cluster files, client files and Secure Boot db key and certificate. The command needs no secrets file or client file.
+
+## Flags
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--name`{ #flag-name } | string | the only lab | Lab to show. |
+
+## Examples
+
+```sh
+chalklab status
+```
+
+## See also
+
+- [chalklab](chalklab.md): Run a chalkos cluster's nodes as QEMU virtual machines on this machine

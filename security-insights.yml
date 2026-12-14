@@ -1,0 +1,135 @@
+# chalkos's security practices in the OpenSSF Security Insights format, version 2.2.0
+# (https://github.com/ossf/security-insights-spec). The security-insights check validates the file
+# against the specification's schema. Update last-updated with each change, and last-reviewed
+# when the file has been checked against the repository.
+header:
+  schema-version: 2.2.0
+  last-updated: "2026-11-20"
+  last-reviewed: "2026-11-20"
+  url: https://raw.githubusercontent.com/chalkos-dev/chalkos/main/security-insights.yml
+
+project:
+  name: chalkos
+  homepage: https://chalkos.dev/
+  roadmap: https://chalkos.dev/contribute/roadmap/
+  administrators:
+    - name: Niklas Voss
+      social: https://github.com/trevex
+      primary: true
+  repositories:
+    - name: chalkos
+      url: https://github.com/chalkos-dev/chalkos
+      comment: The code, the NixOS modules, the documentation and the release workflow of chalkos.
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/chalkos-dev/chalkos/blob/main/SECURITY.md
+    comment: >-
+      Report a vulnerability through GitHub's private vulnerability reporting at
+      https://github.com/chalkos-dev/chalkos/security/advisories/new, never in a public issue.
+    in-scope:
+      - The code of the repository
+      - The images, installer and binaries a release publishes
+      - The configuration chalkos generates for the components it runs
+    out-of-scope:
+      - Vulnerabilities of upstream components, which belong to their projects
+  documentation:
+    quickstart-guide: https://chalkos.dev/get-started/quick-start/
+    detailed-guide: https://chalkos.dev/
+    design: https://chalkos.dev/how-it-works/
+    release-process: https://chalkos.dev/contribute/releasing/
+    support-policy: https://github.com/chalkos-dev/chalkos/blob/main/SECURITY.md#supported-versions
+    signature-verification: https://chalkos.dev/get-started/releases/#download-chalkctl-and-the-installer
+
+repository:
+  url: https://github.com/chalkos-dev/chalkos
+  status: active
+  accepts-change-request: true
+  accepts-automated-change-request: true
+  core-team:
+    - name: Niklas Voss
+      social: https://github.com/trevex
+      primary: true
+  license:
+    url: https://github.com/chalkos-dev/chalkos/blob/main/LICENSE
+    expression: Apache-2.0
+  documentation:
+    contributing-guide: https://github.com/chalkos-dev/chalkos/blob/main/CONTRIBUTING.md
+    security-policy: https://github.com/chalkos-dev/chalkos/blob/main/SECURITY.md
+    dependency-management-policy: https://chalkos.dev/contribute/dependencies/
+    review-policy: https://chalkos.dev/contribute/ci/#pull-requests
+  release:
+    automated-pipeline: true
+    changelog: https://github.com/chalkos-dev/chalkos/releases/tag/v{version}
+    distribution-points:
+      - uri: https://github.com/chalkos-dev/chalkos/releases
+        comment: >-
+          The installer, chalkctl and chalkbuild and the SBOMs of the programs, with
+          SHA256SUMS and a cosign signature bundle per file.
+    attestations:
+      - name: Build provenance
+        location: https://github.com/chalkos-dev/chalkos/attestations
+        predicate-uri: https://slsa.dev/provenance/v1
+        comment: >-
+          GitHub's build provenance attestation of each image and download, which
+          gh attestation verify checks. The release workflow also signs each of them with cosign,
+          keyless, as the identity
+          https://github.com/chalkos-dev/chalkos/.github/workflows/release.yml@refs/heads/main of the
+          issuer https://token.actions.githubusercontent.com.
+      - name: SBOM of chalkctl and chalkbuild
+        location: https://github.com/chalkos-dev/chalkos/attestations
+        predicate-uri: https://cyclonedx.org/bom
+        comment: >-
+          A CycloneDX SBOM of each program, which lists the Go modules in its binary with their
+          licences, as a GitHub attestation of the binary and as the release asset
+          <program>-linux-amd64.cdx.json, in SHA256SUMS and signed with cosign.
+  security:
+    assessments:
+      self:
+        comment: No security assessment of chalkos has been made yet.
+    tools:
+      - name: OpenSSF Scorecard
+        type: other
+        rulesets: [default]
+        integration:
+          adhoc: true
+          ci: false
+          release: false
+        results: {}
+        comment: >-
+          Runs each week and on each push to main, in .github/workflows/scorecard.yml, and
+          publishes its results at https://scorecard.dev/viewer/?uri=github.com/chalkos-dev/chalkos.
+      - name: govulncheck
+        type: SCA
+        rulesets: [default]
+        integration:
+          adhoc: true
+          ci: true
+          release: false
+        results: {}
+        comment: >-
+          Checks the Go code for known vulnerabilities that it calls, on every pull request, every
+          push to main and every night, in the govulncheck job of .github/workflows/ci.yml.
+      - name: vulnix
+        type: SCA
+        rulesets: [default]
+        integration:
+          adhoc: true
+          ci: false
+          release: false
+        results: {}
+        comment: >-
+          Matches the packages of each release image's NixOS system against the CVEs of the
+          National Vulnerability Database every night, in the vulnix job of
+          .github/workflows/nightly.yml, and reports them in the run's summary.
+      - name: Renovate
+        type: SCA
+        rulesets: [default]
+        integration:
+          adhoc: true
+          ci: false
+          release: false
+        results: {}
+        comment: >-
+          Updates the Go modules and the GitHub Actions each week, and opens a pull request for
+          a fixed version of a vulnerable dependency at any time.

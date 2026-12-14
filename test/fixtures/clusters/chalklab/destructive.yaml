@@ -1,0 +1,19 @@
+# The main cluster with VAR of a fixed size where it filled chalklab's disk: a destructive change.
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: Cluster
+metadata: {name: test}
+spec:
+  flavor: chalktest
+  images:
+    test-metal: {source: {directory: images/test-metal}}
+  files: [cluster/*.yaml]
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: MachinePool
+metadata: {name: test}
+spec:
+  clusterRef: {name: test}
+  imageName: test-metal
+  machines:
+    chalklab:
+      files: [nodes/chalklab/greeting-token.yaml, nodes/chalklab/var-1g.yaml, nodes/chalklab/greeting.yaml]

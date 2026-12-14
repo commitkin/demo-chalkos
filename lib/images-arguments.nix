@@ -1,0 +1,185 @@
+# The arguments of chalkos.lib.mkImage, mkInstaller and mkImages, checked as module options, so a
+# misspelled or mistyped argument fails with the option's name and the mkImages reference
+# documents each one. shared holds the settings all three take; image, installer and images add
+# each function's own.
+let
+  # A name becomes CHALKOS_IMAGE or CHALKOS_PLATFORM in the image's os-release.
+  namePattern = "[a-z0-9][a-z0-9-]*";
+  # The options of one image, mkImage's and those of each of mkImages's images.
+  imageOptions =
+    lib:
+    let
+      inherit (import ./refuse.nix { inherit lib; }) refuse;
+      nameOption =
+        what: description:
+        lib.mkOption {
+          type = lib.types.str;
+          apply =
+            n:
+            refuse (lib.optional (builtins.match namePattern n == null)
+              "${what}: ${n} is no name: a name must match ${namePattern}, lower-case letters, digits and dashes not at the start, as it names the image and its os-release"
+            ) n;
+          inherit description;
+        };
+    in
+    {
+      name = nameOption "name" ''
+        The image's name, matching `${namePattern}`, which is its attribute in mkImages's result,
+        `CHALKOS_IMAGE` in its os-release and `name` in its `metadata.json`.
+        `chalkctl upgrade --image` without node names upgrades the nodes running an image of this
+        name.
+      '';
+      platform = nameOption "platform" ''
+        The platform the image is built for, matching `${namePattern}`, which becomes
+        `CHALKOS_PLATFORM` in its os-release. chalkos has modules of its own for `metal`, `kvm`
+        and `container`, which the image carries before its `modules`; any other name is a
+        platform of the image's modules alone. A `container` image runs as an OCI container for
+        tests and labs: its output holds the image directory, `image`, and the runnable OCI
+        image, `oci`. An image carries one platform's drivers, agents and console;
+        a node refuses an image of another platform than its own.
+      '';
+      modules = lib.mkOption {
+        type = lib.types.listOf lib.types.deferredModule;
+        default = [ ];
+        example = lib.literalExpression "[ ./flavor.nix ./site.nix ]";
+        description = ''
+          NixOS modules of the image, after chalkos's modules of its platform. A flavor's module,
+          which sets `chalkos.flavor`, may be one of them; an image carries one flavor at most.
+        '';
+      };
+    };
+in
+{
+  shared =
+    { lib, defaultNixpkgs, ... }:
+    let
+      inherit (lib) mkOption types;
+    in
+    {
+      options = {
+        nixpkgs = mkOption {
+          type = types.raw;
+          default = defaultNixpkgs;
+          defaultText = lib.literalMD "the nixpkgs chalkos is tested against";
+          description = "nixpkgs whose `lib.nixosSystem` evaluates the images and whose packages they are built from. chalkos's own programs are built with chalkos's Go toolchain, whichever nixpkgs this is.";
+        };
+        system = mkOption {
+          type = types.str;
+          default = "x86_64-linux";
+          description = "Platform the images are built for, as Nix names it.";
+        };
+        bootstrapCA = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = lib.literalExpression "./bootstrap-ca.pem";
+          description = ''
+            A PEM file of one or more CA certificates, without keys: the bootstrap CA, which every
+            image and the installer carry, so chalkd in maintenance mode accepts only clients
+            with a certificate from it. It plays no part once a node is installed. null builds
+            images that accept any client until they are installed.
+          '';
+        };
+        revision = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = lib.literalExpression "self.rev or self.dirtyRev or null";
+          description = ''
+            The git revision the images are built from, which every image directory's and the
+            installer's `metadata.json` record and chalkctl shows beside an image's root hash. It
+            never reaches an image's store, so it changes no root hash, and nothing orders or
+            refuses images by it: a node identifies an image by its root hash alone.
+          '';
+        };
+        tag = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "v1.5.0";
+          description = ''
+            The git tag the images are built from, such as a release's, recorded and shown like
+            `revision`. Nix cannot read git tags, so whatever builds a release passes it.
+          '';
+        };
+        specialArgs = mkOption {
+          type = types.attrsOf types.raw;
+          default = { };
+          example = lib.literalExpression "{ inherit inputs; }";
+          description = "Arguments every image's NixOS modules receive besides NixOS's own, such as a flake's inputs. `chalkosLib` is chalkos's own and refused.";
+        };
+      };
+    };
+
+  # mkImage's own arguments.
+  image =
+    { lib, ... }:
+    {
+      options = imageOptions lib;
+    };
+
+  # mkInstaller's own argument.
+  installer =
+    { lib, ... }:
+    {
+      options.modules = lib.mkOption {
+        type = lib.types.listOf lib.types.deferredModule;
+        default = [ ];
+        description = "NixOS modules of the installer, as mkImages's `installer.modules`.";
+      };
+    };
+
+  # mkImages's own arguments.
+  images =
+    { lib, ... }:
+    let
+      inherit (lib) mkOption types;
+      modules = types.listOf types.deferredModule;
+    in
+    {
+      options = {
+        modules = mkOption {
+          type = modules;
+          default = [ ];
+          description = ''
+            NixOS modules every image carries, after its platform's modules and before its own.
+            The installer does not carry them: it holds no config, so the extensions that read
+            config have nothing to do there; `installer.modules` are its own.
+          '';
+        };
+        images = mkOption {
+          type = types.listOf (
+            types.submodule {
+              options = imageOptions lib;
+            }
+          );
+          default = [ ];
+          example = lib.literalExpression ''
+            [
+              {
+                name = "node-metal";
+                platform = "metal";
+                modules = [ ./site.nix ];
+              }
+              {
+                name = "node-kvm";
+                platform = "kvm";
+                modules = [ ./site.nix ];
+              }
+            ]
+          '';
+          description = ''
+            The images, each built with mkImage from the arguments shared by every image and its
+            own `name`, `platform` and `modules`. Two images of one name are refused.
+          '';
+        };
+        installer.modules = mkOption {
+          type = modules;
+          default = [ ];
+          description = ''
+            NixOS modules of the installer: systemd-networkd with static addresses, VLANs and
+            bonds for the machines it boots on, further kernel module groups and firmware,
+            consoles. Secure Boot fixes the kernel command line, so what differs between machines
+            goes into the image, matched by MAC address or interface name.
+          '';
+        };
+      };
+    };
+}

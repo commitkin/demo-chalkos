@@ -1,0 +1,786 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/chalkos-dev/chalkos/pkg/storage"
+	"github.com/chalkos-dev/chalkos/pkg/storage/hostops"
+	"github.com/chalkos-dev/chalkos/pkg/storage/storagetest"
+	"github.com/chalkos-dev/chalkos/pkg/tool"
+	"github.com/chalkos-dev/chalkos/pkg/tool/tooltest"
+)
+
+var (
+	bootDisk = storagetest.Disk{Name: "vda", Devnum: "253:0", Size: 16 << 30, Props: map[string]string{"ID_PATH": "pci-0000:00:04.0"}}
+	dataDisk = storagetest.Disk{Name: "vdb", Devnum: "253:16", Size: 2 << 30, Props: map[string]string{"ID_PATH": "pci-0000:00:05.0", "ID_SERIAL": "chalk-data"}}
+)
+
+func newTestBoot(t *testing.T, r *tooltest.Runner, disks ...storagetest.Disk) *Storage {
+	t.Helper()
+	root := t.TempDir()
+	return &Storage{
+		Run:            r,
+		Host:           storagetest.NewHost(t, "vda", disks...),
+		Ops:            hostops.Tools{Run: r},
+		StateDir:       filepath.Join(root, "state"),
+		VarDir:         filepath.Join(root, "var"),
+		BootDisk:       "/dev/disk/chalk-boot-disk",
+		BootPartitions: "/dev/disk/chalk-boot",
+		StatusFile:     filepath.Join(root, "run", "storage-status.json"),
+	}
+}
+
+const (
+	systemSeed = "2869f04c-5655-50f4-28b9-6b2eb9700a02"
+	dataSeed   = "088717f0-ffd4-dba5-a524-7d3d44310d1e"
+	varUUID    = "7ad19bdf-77ff-4273-8a5c-d403d2a5f95b"
+	dataUUID   = "d506b831-fde9-4335-b2be-9710f18219a6"
+)
+
+// writeStorage records the testSection with the fallback.
+func writeStorage(t *testing.T, b *Storage, fallback string) {
+	t.Helper()
+	testSection(t, b, func(s *storage.Section) { s.Fallback = fallback })
+}
+
+// testSection records a section with VAR on the system disk and a volume on a disk selected by
+// its serial, as edit changes it.
+func testSection(t *testing.T, b *Storage, edit func(s *storage.Section)) {
+	t.Helper()
+	s := storage.Section{
+		Disks: map[string]storage.Disk{
+			"system": {Ref: storage.Ref{Path: "/dev/vda"}, Seed: systemSeed, Repart: map[string]string{"50-var.conf": "[Partition]\nLabel=var\n"}},
+			"data":   {Ref: storage.Ref{Selector: storage.Selector{Serial: "chalk-data"}}, Seed: dataSeed, Repart: map[string]string{"10-data.conf": "[Partition]\nLabel=data\n"}},
+		},
+		Volumes: map[string]storage.Volume{
+			"var":  {Disk: "system", Label: "var", Format: "ext4", MountPoint: "/var", Encryption: "tpm2"},
+			"data": {Disk: "data", Label: "data", Format: "xfs", MountPoint: "/var/lib/data", Encryption: "tpm2"},
+		},
+		Fallback: "recovery-key",
+	}
+	edit(&s)
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSection(t, b, string(data))
+}
+
+// ranRepartOn reports whether calls ran systemd-repart on dev.
+func ranRepartOn(calls []string, dev string) bool {
+	return slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "systemd-repart") && strings.HasSuffix(c, " "+dev) })
+}
+
+// editDisk changes the disk of the name in s.
+func editDisk(s *storage.Section, name string, edit func(d *storage.Disk)) {
+	d := s.Disks[name]
+	edit(&d)
+	s.Disks[name] = d
+}
+
+func repartRow(file, uuid string) string {
+	return `[{"file":"` + file + `","uuid":"` + uuid + `","activity":"create"}]`
+}
+
+// firstBootRules answer like a node whose second disk is empty and whose TPM unseals VAR.
+func firstBootRules(b *Storage) []tooltest.Rule {
+	return []tooltest.Rule{
+		{Prefix: "blkid -p -o export /dev/vdb", Err: &tool.Error{Command: "blkid", Code: 2}},
+		{Prefix: "systemd-repart --dry-run=no --json=short --definitions=" + b.StorageDir() + "/disks/system ", Out: repartRow(b.StorageDir()+"/disks/system/50-var.conf", varUUID)},
+		{Prefix: "systemd-repart --dry-run=no --json=short --definitions=" + b.StorageDir() + "/disks/data ", Out: repartRow(b.StorageDir()+"/disks/data/10-data.conf", dataUUID)},
+		{Prefix: "blkid -p -o value -s TYPE /dev/disk/chalk-boot/var", Out: "crypto_LUKS\n"},
+	}
+}
+
+func readStatus(t *testing.T, b *Storage) storage.Status {
+	t.Helper()
+	data, err := os.ReadFile(b.StatusFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s storage.Status
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func assertCalls(t *testing.T, got, want []string) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("commands:\n got: %s\nwant: %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
+	}
+}
+
+func TestOpenStateEncrypted(t *testing.T) {
+	r := &tooltest.Runner{Rules: []tooltest.Rule{{Prefix: "blkid", Out: "crypto_LUKS\n"}}}
+	b := newTestBoot(t, r, bootDisk)
+
+	if err := b.OpenState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, r.Calls, []string{
+		"udevadm wait --timeout=60 /dev/disk/chalk-boot/state",
+		"blkid -p -o value -s TYPE /dev/disk/chalk-boot/state",
+		"systemd-cryptsetup attach state /dev/disk/chalk-boot/state - tpm2-device=auto",
+		"e2fsck -p /dev/mapper/state",
+		"mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/state " + b.StateDir,
+	})
+}
+
+func TestOpenStateUnencrypted(t *testing.T) {
+	r := &tooltest.Runner{Rules: []tooltest.Rule{{Prefix: "blkid", Out: "ext4\n"}}}
+	b := newTestBoot(t, r, bootDisk)
+
+	if err := b.OpenState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, r.Calls, []string{
+		"udevadm wait --timeout=60 /dev/disk/chalk-boot/state",
+		"blkid -p -o value -s TYPE /dev/disk/chalk-boot/state",
+		"e2fsck -p /dev/disk/chalk-boot/state",
+		"mount -t ext4 -o nosuid,nodev,noexec /dev/disk/chalk-boot/state " + b.StateDir,
+	})
+}
+
+func TestSetUpWithoutSection(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk)
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Calls) != 0 {
+		t.Errorf("ran %v without a storage section", r.Calls)
+	}
+	if s := readStatus(t, b); s.Installed {
+		t.Errorf("status = %+v, want not installed", s)
+	}
+}
+
+func TestSetUpFirstBoot(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	assertCalls(t, r.Calls, []string{
+		"udevadm settle --timeout=30",
+		"blkid -p -o export /dev/vdb",
+		"systemd-repart --dry-run=no --json=short --definitions=" + b.StorageDir() + "/disks/system --seed=" + systemSeed + " /dev/disk/chalk-boot-disk",
+		"systemd-repart --dry-run=no --json=short --definitions=" + b.StorageDir() + "/disks/data --seed=" + dataSeed + " --empty=allow /dev/vdb",
+		"udevadm wait --timeout=60 /dev/disk/chalk-boot/var",
+		"blkid -p -o value -s TYPE /dev/disk/chalk-boot/var",
+		"systemd-cryptsetup attach var /dev/disk/chalk-boot/var - tpm2-device=auto",
+		"e2fsck -p /dev/mapper/var",
+		"mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/var " + b.VarDir,
+		"systemd-growfs " + b.VarDir,
+	})
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]storage.Pin{
+		"system": {
+			Ref:        storage.Ref{Path: "/dev/vda"},
+			Identity:   storage.Identity{Path: "pci-0000:00:04.0", Size: 16 << 30, Type: "hdd"},
+			Partitions: map[string]string{"var": varUUID},
+		},
+		"data": {
+			Ref:        storage.Ref{Selector: storage.Selector{Serial: "chalk-data"}},
+			Identity:   storage.Identity{Serial: "chalk-data", Path: "pci-0000:00:05.0", Size: 2 << 30, Type: "hdd"},
+			Partitions: map[string]string{"data": dataUUID},
+		},
+	}
+	if !reflect.DeepEqual(pins.Disks, want) {
+		t.Errorf("pins = %+v, want %+v", pins.Disks, want)
+	}
+	if def, err := os.ReadFile(filepath.Join(b.StorageDir(), "disks", "data", "10-data.conf")); err != nil || string(def) != "[Partition]\nLabel=data\n" {
+		t.Errorf("data definition = %q, %v", def, err)
+	}
+	s := readStatus(t, b)
+	if !s.Installed || s.Disks["data"] != (storage.DiskStatus{Device: "/dev/vdb"}) || s.Disks["system"].Error != "" {
+		t.Errorf("status = %+v", s)
+	}
+}
+
+func TestSetUpUsesPinnedDisks(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The second boot finds the data disk by its pinned identity without resolving the reference.
+	r.Calls = nil
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Calls, "systemd-repart --dry-run=no --json=short --definitions="+b.StorageDir()+"/disks/data --seed="+dataSeed+" --empty=allow /dev/vdb") {
+		t.Errorf("the pinned data disk was not set up: %v", r.Calls)
+	}
+	for _, call := range r.Calls {
+		if strings.HasPrefix(call, "udevadm settle") {
+			t.Errorf("waited for udev without a reference to resolve: %s", call)
+		}
+	}
+}
+
+func TestSetUpRefusesUnidentifiableDisk(t *testing.T) {
+	r := &tooltest.Runner{}
+	anonymous := dataDisk
+	anonymous.Props = map[string]string{"ID_MODEL": "QEMU_HARDDISK"}
+	b := newTestBoot(t, r, bootDisk, anonymous)
+	r.Rules = firstBootRules(b)
+	testSection(t, b, func(s *storage.Section) {
+		editDisk(s, "data", func(d *storage.Disk) { d.Ref = storage.Ref{Path: "/dev/vdb"} })
+	})
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "/dev/vdb") {
+			t.Errorf("touched a disk that cannot be recognised again: %s", call)
+		}
+	}
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pins.Disks["data"]; ok {
+		t.Error("pinned a disk without WWN, serial or path")
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["data"].Error, "cannot be recognised") {
+		t.Errorf("data status = %+v", s.Disks["data"])
+	}
+}
+
+func TestSetUpRefusesUnidentifiableBootDisk(t *testing.T) {
+	r := &tooltest.Runner{}
+	anonymous := bootDisk
+	anonymous.Props = nil
+	b := newTestBoot(t, r, anonymous, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatalf("an unidentifiable boot disk stopped the boot: %v", err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "disks/system") || strings.HasPrefix(call, "mount") {
+			t.Errorf("set up VAR on a disk that cannot be recognised again: %s", call)
+		}
+	}
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pins.Disks["system"]; ok {
+		t.Error("pinned a boot disk without WWN, serial or path")
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["system"].Error, "cannot be recognised") {
+		t.Errorf("system status = %+v", s.Disks["system"])
+	}
+}
+
+func TestSetUpWaitsForUdevBeforeResolving(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "udevadm settle", Err: &tool.Error{Command: "udevadm settle", Code: 1, Stderr: "timeout"}}}, firstBootRules(b)...)
+	writeStorage(t, b, "recovery-key")
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "/dev/vdb") {
+			t.Errorf("resolved a reference before udev settled: %s", call)
+		}
+	}
+	if !slices.Contains(r.Calls, "mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/var "+b.VarDir) {
+		t.Errorf("VAR not mounted: %v", r.Calls)
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["data"].Error, "udev") {
+		t.Errorf("data status = %+v", s.Disks["data"])
+	}
+}
+
+func TestSetUpPinnedDiskMissing(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Boot again without the data disk.
+	r.Calls = nil
+	b.Host = storagetest.NewHost(t, "vda", bootDisk)
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatalf("a missing extra disk stopped the boot: %v", err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "disks/data") {
+			t.Errorf("ran repart for the missing disk: %s", call)
+		}
+	}
+	if !slices.Contains(r.Calls, "mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/var "+b.VarDir) {
+		t.Errorf("VAR not mounted: %v", r.Calls)
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["data"].Error, `pinned disk model "", size 2G, serial "chalk-data" is missing`) {
+		t.Errorf("data status = %+v", s.Disks["data"])
+	}
+}
+
+func TestSetUpRefusesOtherBootDisk(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same image boots from a disk on another port: VAR's disk is not there.
+	r.Calls = nil
+	moved := bootDisk
+	moved.Props = map[string]string{"ID_PATH": "pci-0000:00:09.0"}
+	b.Host = storagetest.NewHost(t, "vda", moved, dataDisk)
+	err := b.SetUp(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "VAR lives on the disk") || !strings.Contains(err.Error(), "pci-0000:00:04.0") {
+		t.Fatalf("err = %v, want VAR's disk named", err)
+	}
+	if len(r.Calls) != 0 {
+		t.Errorf("ran %v on a foreign boot disk", r.Calls)
+	}
+}
+
+func TestSetUpRefusesDiskWithData(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nTYPE=ext4\n"}}, firstBootRules(b)...)
+	writeStorage(t, b, "recovery-key")
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "/dev/vdb") && !strings.HasPrefix(call, "blkid") {
+			t.Errorf("touched a disk with a file system: %s", call)
+		}
+	}
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pins.Disks["data"]; ok {
+		t.Error("pinned a disk that carries a file system")
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["data"].Error, "carries data (ext4)") {
+		t.Errorf("data status = %+v", s.Disks["data"])
+	}
+}
+
+const dataType = "4ddbee6c-635c-dcb9-bb95-26d82d7c4cff"
+
+// sfdiskTable is `sfdisk --json` output for a GPT on /dev/vdb with partitions of the types.
+func sfdiskTable(types ...string) string {
+	parts := make([]string, len(types))
+	for i, typ := range types {
+		parts[i] = `{"node": "/dev/vdb` + strconv.Itoa(i+1) + `", "start": 2048, "size": 2048, "type": "` + typ + `", "uuid": "` + dataUUID + `"}`
+	}
+	table := `{"partitiontable": {"label": "gpt", "id": "C5A8B6E2-4E09-4D47-9A4C-1E1C2C6F1B2A", "device": "/dev/vdb", "unit": "sectors", "firstlba": 2048, "lastlba": 4194270, "sectorsize": 512`
+	if len(parts) > 0 {
+		table += `, "partitions": [` + strings.Join(parts, ", ") + `]`
+	}
+	return table + "}}"
+}
+
+func TestSetUpChecksNewDiskIsUnused(t *testing.T) {
+	gpt := tooltest.Rule{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nPTUUID=c5a8b6e2-4e09-4d47-9a4c-1e1c2c6f1b2a\nPTTYPE=gpt\n"}
+	for _, c := range []struct {
+		name  string
+		rules []tooltest.Rule
+		// refusal is the status error, or empty when the disk may be partitioned.
+		refusal string
+	}{
+		{"blkid finds nothing", nil, ""},
+		{"blkid fails without finding anything", []tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Err: &tool.Error{Command: "blkid", Code: 2, Stderr: "error: /dev/vdb: Input/output error"}}}, "Input/output error"},
+		{"blkid fails otherwise", []tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Err: &tool.Error{Command: "blkid", Code: 4}}}, "probe the disk /dev/vdb"},
+		{"file system", []tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nTYPE=ext4\n"}}, "carries data (ext4)"},
+		{"empty GPT", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Out: sfdiskTable()}}, ""},
+		{"GPT with chalkos partitions", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Out: sfdiskTable(strings.ToUpper(dataType))}}, ""},
+		{"GPT with a foreign partition", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Out: sfdiskTable(dataType, "0FC63DAF-8483-4772-8E79-3D69D8477DE4")}}, "/dev/vdb2 has the partition type 0fc63daf-8483-4772-8e79-3d69d8477de4"},
+		{"partition table unreadable", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Err: &tool.Error{Command: "sfdisk", Code: 1}}}, "read the partition table"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &tooltest.Runner{}
+			b := newTestBoot(t, r, bootDisk, dataDisk)
+			r.Rules = append(c.rules, firstBootRules(b)...)
+			testSection(t, b, func(s *storage.Section) {
+				editDisk(s, "data", func(d *storage.Disk) {
+					d.Repart = map[string]string{"10-data.conf": "[Partition]\nType=" + dataType + "\nLabel=data\n"}
+				})
+			})
+
+			if err := b.SetUp(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			repartRan := ranRepartOn(r.Calls, "/dev/vdb")
+			status := readStatus(t, b).Disks["data"]
+			if c.refusal == "" {
+				if !repartRan || status.Error != "" {
+					t.Errorf("refused an unused disk: %+v", status)
+				}
+				return
+			}
+			if repartRan {
+				t.Error("ran repart on a disk that is not provably unused")
+			}
+			if !strings.Contains(status.Error, c.refusal) {
+				t.Errorf("data status = %+v, want %q", status, c.refusal)
+			}
+		})
+	}
+}
+
+func TestSetUpRepartFailureKeepsBooting(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{
+		Prefix: "systemd-repart --dry-run=no --json=short --definitions=" + b.StorageDir() + "/disks/system ",
+		Err:    &tool.Error{Command: "systemd-repart", Code: 1, Stderr: "Can't fit requested partitions into available free space"},
+	}}, firstBootRules(b)...)
+	writeStorage(t, b, "recovery-key")
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatalf("a repart failure stopped the boot: %v", err)
+	}
+	for _, call := range r.Calls {
+		if strings.HasPrefix(call, "mount") {
+			t.Errorf("mounted VAR that repart never created: %s", call)
+		}
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["system"].Error, "Can't fit") {
+		t.Errorf("system status = %+v", s.Disks["system"])
+	}
+}
+
+func TestSetUpRefusesUnencryptedVarMeantToBeEncrypted(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "blkid -p -o value -s TYPE /dev/disk/chalk-boot/var", Out: "ext4\n"}}, firstBootRules(b)...)
+	writeStorage(t, b, "recovery-key")
+
+	err := b.SetUp(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "var") || !strings.Contains(err.Error(), "LUKS") {
+		t.Fatalf("err = %v, want a refusal naming var and LUKS", err)
+	}
+	for _, call := range r.Calls {
+		if strings.HasPrefix(call, "mount") {
+			t.Errorf("mounted a plain VAR that is meant to be encrypted: %s", call)
+		}
+	}
+}
+
+func TestSetUpMountsUnencryptedVar(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "blkid -p -o value -s TYPE /dev/disk/chalk-boot/var", Out: "ext4\n"}}, firstBootRules(b)...)
+	testSection(t, b, func(s *storage.Section) {
+		delete(s.Disks, "data")
+		delete(s.Volumes, "data")
+		s.Volumes["var"] = storage.Volume{Disk: "system", Label: "var", Format: "ext4", MountPoint: "/var", Encryption: "none"}
+	})
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Calls, "mount -t ext4 -o nosuid,nodev,noexec /dev/disk/chalk-boot/var "+b.VarDir) {
+		t.Errorf("unencrypted VAR not mounted: %v", r.Calls)
+	}
+}
+
+func TestSetUpWithoutFallbackDoesNotPrompt(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "systemd-cryptsetup attach var", Err: &tool.Error{Command: "systemd-cryptsetup", Code: 1, Stderr: "No TPM2 metadata matching the current system state found in LUKS2 header, falling back to traditional unlocking.\nPassword querying disabled via 'headless' option.\n"}}}, firstBootRules(b)...)
+	writeStorage(t, b, "none")
+
+	err := b.SetUp(context.Background())
+	if !slices.Contains(r.Calls, "systemd-cryptsetup attach var /dev/disk/chalk-boot/var - tpm2-device=auto,headless=true") {
+		t.Errorf("commands = %v, want a headless attach", r.Calls)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the node must be reinstalled") {
+		t.Errorf("err = %v, want the reinstall hint, since a reset cannot recreate VAR", err)
+	}
+	if !errors.Is(err, ErrNotUnsealed) {
+		t.Errorf("err = %v, want it to match ErrNotUnsealed", err)
+	}
+}
+
+// writeSection records a section given as JSON.
+func writeSection(t *testing.T, b *Storage, section string) {
+	t.Helper()
+	path := filepath.Join(b.StateDir, "storage", "storage.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(section), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetUpRefusesReferenceToPinnedDisk(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new disk, ordered before the pinned one, references the pinned data disk by its path.
+	testSection(t, b, func(s *storage.Section) {
+		s.Disks["alpha"] = storage.Disk{Ref: storage.Ref{Path: "/dev/vdb"}, Seed: dataSeed, Repart: map[string]string{"10-alpha.conf": "[Partition]\nLabel=alpha\n"}}
+		s.Volumes["alpha"] = storage.Volume{Disk: "alpha", Label: "alpha", Format: "ext4", MountPoint: "/srv/alpha", Encryption: "tpm2"}
+	})
+	r.Calls = nil
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "disks/alpha") {
+			t.Errorf("ran repart for a reference to a pinned disk: %s", call)
+		}
+	}
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pins.Disks["alpha"]; ok {
+		t.Error("pinned a disk that another disk name already holds")
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["alpha"].Error, "disk data already uses") {
+		t.Errorf("alpha status = %+v", s.Disks["alpha"])
+	}
+}
+
+func TestSetUpWithoutFallbackReportsOtherAttachFailures(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = append([]tooltest.Rule{{Prefix: "systemd-cryptsetup attach var", Err: &tool.Error{Command: "systemd-cryptsetup", Code: 1, Stderr: "Failed to load LUKS superblock on device /dev/disk/chalk-boot/var: Input/output error\n"}}}, firstBootRules(b)...)
+	writeStorage(t, b, "none")
+
+	err := b.SetUp(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Input/output error") {
+		t.Fatalf("err = %v, want the attach error", err)
+	}
+	if strings.Contains(err.Error(), "reset") {
+		t.Errorf("err = %v suggests a reset for a failure that is not the TPM's", err)
+	}
+}
+
+func TestSetUpRefusesEmptySeed(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	testSection(t, b, func(s *storage.Section) { editDisk(s, "data", func(d *storage.Disk) { d.Seed = "" }) })
+
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range r.Calls {
+		if strings.Contains(call, "--seed=") && strings.Contains(call, "disks/data") {
+			t.Errorf("ran repart without a seed: %s", call)
+		}
+	}
+	if s := readStatus(t, b); !strings.Contains(s.Disks["data"].Error, "seed") {
+		t.Errorf("data status = %+v", s.Disks["data"])
+	}
+}
+
+func TestSetUpRefreshesPinThatGainedIdentifiers(t *testing.T) {
+	r := &tooltest.Runner{}
+	b := newTestBoot(t, r, bootDisk, dataDisk)
+	r.Rules = firstBootRules(b)
+	writeStorage(t, b, "recovery-key")
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// udev now reports a WWN for the data disk, which it did not when the disk was pinned.
+	r.Calls = nil
+	gained := dataDisk
+	gained.Props = map[string]string{"ID_PATH": "pci-0000:00:05.0", "ID_SERIAL": "chalk-data", "ID_WWN": "0x5000c500a1b2c3d4"}
+	b.Host = storagetest.NewHost(t, "vda", bootDisk, gained)
+	if err := b.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Calls, "systemd-repart --dry-run=no --json=short --definitions="+b.StorageDir()+"/disks/data --seed="+dataSeed+" --empty=allow /dev/vdb") {
+		t.Errorf("the data disk was not found again: %v", r.Calls)
+	}
+	pins, err := storage.ReadPins(b.PinsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := storage.Identity{WWN: "0x5000c500a1b2c3d4", Serial: "chalk-data", Path: "pci-0000:00:05.0", Size: 2 << 30, Type: "hdd"}
+	if got := pins.Disks["data"].Identity; got != want {
+		t.Errorf("data identity = %+v, want %+v", got, want)
+	}
+	if got := pins.Disks["data"].Partitions["data"]; got != dataUUID {
+		t.Errorf("data partition = %q, want %q", got, dataUUID)
+	}
+}
+
+func TestOpenStateChecksFileSystem(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		// refusal is part of the error, or empty when STATE is mounted.
+		refusal string
+	}{
+		{"clean", nil, ""},
+		{"errors corrected", &tool.Error{Command: "e2fsck", Code: 1}, ""},
+		{"errors left", &tool.Error{Command: "e2fsck", Code: 4, Stderr: "UNEXPECTED INCONSISTENCY; RUN fsck MANUALLY."}, "cannot repair"},
+		{"operational error", &tool.Error{Command: "e2fsck", Code: 8, Stderr: "Bad magic number in super-block"}, "Bad magic number"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &tooltest.Runner{Rules: []tooltest.Rule{
+				{Prefix: "e2fsck", Err: c.err},
+				{Prefix: "blkid", Out: "crypto_LUKS\n"},
+			}}
+			b := newTestBoot(t, r, bootDisk)
+
+			err := b.OpenState(context.Background())
+			mounted := slices.Contains(r.Calls, "mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/state "+b.StateDir)
+			if c.refusal == "" {
+				if err != nil || !mounted {
+					t.Errorf("err = %v, mounted = %v; want STATE mounted", err, mounted)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.refusal) || !strings.Contains(err.Error(), "state") {
+				t.Errorf("err = %v, want %q and the volume named", err, c.refusal)
+			}
+			if mounted {
+				t.Error("mounted a file system e2fsck did not pass")
+			}
+		})
+	}
+}
+
+func TestSetUpChecksPinnedDiskIsUnchanged(t *testing.T) {
+	gpt := tooltest.Rule{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nPTUUID=c5a8b6e2-4e09-4d47-9a4c-1e1c2c6f1b2a\nPTTYPE=gpt\n"}
+	for _, c := range []struct {
+		name  string
+		rules []tooltest.Rule
+		// refused is whether the disk must be left alone.
+		refused bool
+	}{
+		{"empty", nil, false},
+		{"chalkos partitions", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Out: sfdiskTable(dataType)}}, false},
+		{"MBR", []tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nPTUUID=5d1f2c3a\nPTTYPE=dos\n"}}, true},
+		{"foreign GPT partition", []tooltest.Rule{gpt, {Prefix: "sfdisk --lock=nonblock --json /dev/vdb", Out: sfdiskTable(dataType, "0FC63DAF-8483-4772-8E79-3D69D8477DE4")}}, true},
+		{"file system", []tooltest.Rule{{Prefix: "blkid -p -o export /dev/vdb", Out: "DEVNAME=/dev/vdb\nTYPE=ext4\n"}}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// A disk without serial or WWN is pinned by its port alone.
+			portOnly := dataDisk
+			portOnly.Props = map[string]string{"ID_PATH": "pci-0000:00:05.0"}
+			r := &tooltest.Runner{}
+			b := newTestBoot(t, r, bootDisk, portOnly)
+			r.Rules = firstBootRules(b)
+			testSection(t, b, func(s *storage.Section) {
+				editDisk(s, "data", func(d *storage.Disk) {
+					d.Ref = storage.Ref{Path: "/dev/vdb"}
+					d.Repart = map[string]string{"10-data.conf": "[Partition]\nType=" + dataType + "\nLabel=data\n"}
+				})
+			})
+			if err := b.SetUp(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			pinsFile := filepath.Join(b.StorageDir(), "disks.json")
+			before, err := storage.ReadPins(pinsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Another disk, with a serial, now sits in the same port.
+			other := portOnly
+			other.Props = map[string]string{"ID_PATH": "pci-0000:00:05.0", "ID_SERIAL": "someone-else"}
+			b.Host = storagetest.NewHost(t, "vda", bootDisk, other)
+			r.Calls = nil
+			r.Rules = append(c.rules, firstBootRules(b)...)
+			if err := b.SetUp(context.Background()); err != nil {
+				t.Fatalf("a pinned extra disk stopped the boot: %v", err)
+			}
+
+			repartRan := ranRepartOn(r.Calls, "/dev/vdb")
+			status := readStatus(t, b).Disks["data"]
+			if !c.refused {
+				if !repartRan || status.Error != "" {
+					t.Errorf("refused a pinned disk holding nothing foreign: %+v", status)
+				}
+				return
+			}
+			if repartRan {
+				t.Error("ran repart on a pinned disk that holds foreign data")
+			}
+			if want := "pinned disk data at /dev/vdb now holds data chalkos did not create; refusing to touch it"; !strings.Contains(status.Error, want) {
+				t.Errorf("data status = %+v, want %q", status, want)
+			}
+			if !slices.Contains(r.Calls, "mount -t ext4 -o nosuid,nodev,noexec /dev/mapper/var "+b.VarDir) {
+				t.Errorf("VAR not mounted: %v", r.Calls)
+			}
+			after, err := storage.ReadPins(pinsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(after.Disks["data"], before.Disks["data"]) {
+				t.Errorf("pin changed from %+v to %+v", before.Disks["data"], after.Disks["data"])
+			}
+		})
+	}
+}
+
+// EncryptedVolumes lists VAR first and the others by name, and refuses an uncreated volume
+// unless told to leave it out.
+func TestEncryptedVolumes(t *testing.T) {
+	tpm := storage.EncryptionTPM2
+	section := storage.Section{Volumes: map[string]storage.Volume{
+		"zeta":  {Disk: storage.SystemDisk, Label: "zeta", Encryption: tpm},
+		"plain": {Disk: storage.SystemDisk, Label: "plain"},
+		"alpha": {Disk: "data", Encryption: tpm},
+		"later": {Disk: "data", Encryption: tpm},
+		"var":   {Disk: storage.SystemDisk, Label: "var", Encryption: tpm},
+	}}
+	pins := storage.Pins{Disks: map[string]storage.Pin{"data": {Partitions: map[string]string{"alpha": "a1"}}}}
+	partition := func(label string) (string, error) { return "/boot/" + label, nil }
+	names := []string{"zeta", "plain", "alpha", "later", "var"}
+	got, err := EncryptedVolumes(section, pins, names, partition, true)
+	want := []EncryptedVolume{{"var", "/boot/var"}, {"alpha", storage.PartUUIDPath("a1")}, {"zeta", "/boot/zeta"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("EncryptedVolumes = %v, %v, want %v", got, err, want)
+	}
+	if _, err := EncryptedVolumes(section, pins, names, partition, false); err == nil || err.Error() != "volume later was not created" {
+		t.Errorf("err = %v, want the uncreated volume", err)
+	}
+}

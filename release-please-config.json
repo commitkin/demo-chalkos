@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.11.2/schemas/config.json",
+  "release-type": "simple",
+  "include-component-in-tag": false,
+  "bump-minor-pre-major": true,
+  "initial-version": "0.1.0",
+  "bootstrap-sha": "211c556eb70198c6fe62f9c0525a8997b1afa57f",
+  "label": "autorelease: pending,e2e",
+  "always-update": true,
+  "draft-pull-request": true,
+  "pull-request-footer": "- [ ] main has settled: release-please rebuilt this pull request on main's latest commit",
+  "signoff": "chalkos-releaser[bot] <365722850+chalkos-releaser[bot]@users.noreply.github.com>",
+  "packages": {
+    ".": {
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        "version.nix",
+        "examples/extensions/flake.nix",
+        "README.md",
+        "docs/get-started/quick-start.md",
+        "docs/build/first-image.md",
+        "docs/build/write-a-flavor.md",
+        "docs/get-started/releases.md",
+        "docs/build/release-your-images.md",
+        "docs/contribute/ci.md"
+      ],
+      "changelog-sections": [
+        {
+          "type": "feat",
+          "section": "Features"
+        },
+        {
+          "type": "fix",
+          "section": "Bug Fixes"
+        },
+        {
+          "type": "perf",
+          "section": "Performance Improvements"
+        },
+        {
+          "type": "deps",
+          "section": "Dependencies"
+        },
+        {
+          "type": "revert",
+          "section": "Reverts"
+        },
+        {
+          "type": "docs",
+          "section": "Documentation",
+          "hidden": true
+        },
+        {
+          "type": "style",
+          "section": "Styles",
+          "hidden": true
+        },
+        {
+          "type": "chore",
+          "section": "Miscellaneous Chores",
+          "hidden": true
+        },
+        {
+          "type": "refactor",
+          "section": "Code Refactoring",
+          "hidden": true
+        },
+        {
+          "type": "test",
+          "section": "Tests",
+          "hidden": true
+        },
+        {
+          "type": "build",
+          "section": "Build System",
+          "hidden": true
+        },
+        {
+          "type": "ci",
+          "section": "Continuous Integration",
+          "hidden": true
+        }
+      ]
+    }
+  }
+}

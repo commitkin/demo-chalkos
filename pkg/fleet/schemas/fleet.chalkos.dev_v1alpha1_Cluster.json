@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cluster",
+  "description": "A cluster: the flavor its images carry, its images, the config its nodes get, where its secrets are and its defaults for runs. Its nodes are the machines of the MachinePools that name it. Documents may hold several Clusters; each command works on one. Paths are relative to the file that declares them, and file lists take globs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "fleet.chalkos.dev/v1alpha1" },
+    "kind": { "const": "Cluster" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name of the cluster, which --cluster names and its nodes' fences and run records carry.",
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "flavor": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "description": "The flavor every image of the cluster carries, such as chalktest; left out for images without a flavor."
+        },
+        "images": {
+          "type": "object",
+          "description": "The images the cluster's nodes run, by name, which its pools name in imageName.",
+          "propertyNames": { "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source"],
+            "properties": {
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "oneOf": [{ "required": ["directory"] }, { "required": ["oci"] }],
+                "description": "Where the image comes from: exactly one of directory and oci.",
+                "properties": {
+                  "directory": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Directory of an image build as nix build makes it, holding its metadata.json; a relative directory is relative to the file that declares it."
+                  },
+                  "oci": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Reference of the image in an OCI registry, naming the registry and a tag or a digest, such as ghcr.io/example/node-metal:v1 or the repository@sha256:… chalkbuild push prints. chalkctl resolves a tag to its digest once per command and reads the image's header and contract layer with the credentials of docker's config; an upgrade, and an install on a node that runs the installer, have the node pull the image by that digest."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "configs": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "description": "Name of a MachineConfig of the cluster files." } } },
+          "description": "MachineConfigs of the cluster files that every node of the cluster gets first, before the cluster's files and its pool's and its own config. Clusters share config by naming the same MachineConfigs or files."
+        },
+        "files": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Config files every node of the cluster gets after the cluster's configs, before its pool's and its own config. Clusters share config by naming the same files."
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 1,
+          "description": "Where the cluster's secrets are: at most one of file, secretRef and openbao. chalkctl reads file alone; --secrets overrides it.",
+          "properties": {
+            "file": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path"],
+              "description": "A secrets file, age-encrypted, SOPS-encrypted or plaintext.",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Path of the secrets file, relative to the file that declares it."
+                }
+              }
+            },
+            "secretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "description": "A Kubernetes Secret that holds the secrets, which only the chalkos controller reads.",
+              "properties": {
+                "name": { "type": "string", "minLength": 1, "description": "Name of the Secret." }
+              }
+            },
+            "openbao": {
+              "type": "object",
+              "description": "An OpenBao store of the secrets, which chalkctl does not read."
+            }
+          }
+        },
+        "bootstrapClients": {
+          "type": "array",
+          "description": "Client certificates of Bootstrap CAs, with their keys, that installs present to a machine whose image carries a Bootstrap CA: the first one that CA issued, else the cluster's admin certificate. chalkctl reads the files and adds those of --bootstrap-client; the chalkos controller reads the Secrets.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "maxProperties": 1,
+            "description": "A bootstrap client: exactly one of file and secretRef.",
+            "properties": {
+              "file": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "description": "A PEM file of the client certificate and its key, as chalkbuild bootstrap-ca client writes it, which chalkctl reads.",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Path of the file, relative to the file that declares it."
+                  }
+                }
+              },
+              "secretRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name"],
+                "description": "A kubernetes.io/tls Secret of the client certificate and its key, which only the chalkos controller reads.",
+                "properties": {
+                  "name": { "type": "string", "minLength": 1, "description": "Name of the Secret." }
+                }
+              }
+            }
+          }
+        },
+        "rollout": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Defaults of the cluster's runs, which a pool narrows.",
+          "properties": {
+            "maxUnavailable": { "type": "integer", "minimum": 1, "description": "How many nodes an upgrade takes down at once, the default of upgrade --max-unavailable." },
+            "stopOnFailure": { "type": "boolean", "description": "Whether a run stops at its first failure. chalkctl always does, and refuses false." },
+            "trial": { "type": "string", "minLength": 1, "description": "The trial of config apply, a duration such as 10m, the default of --try." },
+            "allowDisruption": { "type": "boolean", "description": "Whether a run may disrupt the cluster's workloads." }
+          }
+        },
+        "rotationPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["auto"],
+          "description": "Whether the chalkos controller rotates the cluster's CAs and materials in their renewal window; without it, it does.",
+          "properties": {
+            "auto": { "type": "boolean", "description": "Rotate material in its renewal window without an operator." }
+          }
+        }
+      }
+    }
+  },
+  "x-chalkos-kind": {
+    "group": "fleet.chalkos.dev",
+    "version": "v1alpha1",
+    "kind": "Cluster",
+    "multiple": true
+  }
+}

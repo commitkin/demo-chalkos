@@ -1,0 +1,22 @@
+# The core cluster test's documents: c1 and c2 of the cluster test, whose node issuer the test
+# secrets hold, on the test images' KVM image of the chalktest flavor, which chalklab runs.
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: Cluster
+metadata: {name: test}
+spec:
+  flavor: chalktest
+  images:
+    test-kvm: {source: {directory: images/test-kvm}}
+  files: [cluster/*.yaml, core/*.yaml]
+  # labtest.Setup links the test secrets, CHALKLAB_SECRETS, there; chalklab installs c1 and c2 with them.
+  secrets: {file: {path: ../secrets.json}}
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: MachinePool
+metadata: {name: core}
+spec:
+  clusterRef: {name: test}
+  imageName: test-kvm
+  machines:
+    c1: {address: 192.168.100.11, files: [nodes/c1.yaml]}
+    c2: {address: 192.168.100.12, files: [nodes/c2.yaml]}

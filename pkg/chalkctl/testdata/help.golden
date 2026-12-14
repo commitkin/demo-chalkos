@@ -1,0 +1,73 @@
+chalkctl installs and operates the nodes of chalkos clusters. It reads the clusters from cluster
+files, which name each cluster, its nodes, their addresses, images and config files: the file or
+folder --file names, else the context's, else chalkos.yaml in the current directory. A command runs
+on one cluster: the one -c/--cluster names, else the context's unless --file is given, else the
+cluster files' only cluster. A node of another cluster is refused. It talks to chalkd on each node
+over mutual TLS, and never builds or signs images.
+
+A context names cluster files, a cluster, and a client file or secrets file for it, in
+$XDG_CONFIG_HOME/chalkos/config.yaml; chalkctl context manages them. The context in effect is the
+one --context names, else the one $CHALKOSCONTEXT names, else the current one, unless chalkos.yaml
+in the current directory is other cluster files than the current context's: then that file
+applies, and the current context does not.
+
+Commands authenticate with the cluster's secrets file, which holds every CA key and which --secrets
+or the Cluster's spec.secrets.file.path names, or with a client file of the admin, operator or reader
+role, which chalkctl client new writes. Each command's help says which it takes. A command that
+accepts both takes --client or --secrets, not both, else the client file of the context in effect,
+else its secrets file, when the context's cluster is the command's; else the credentials of the one
+context of the command's cluster files and cluster; else the Cluster's secrets file. A command that
+needs the secrets file takes the context's secrets file before the Cluster's.
+
+A command's flags go after its name, anywhere among its arguments, and -- ends them: every
+argument after it is read as a positional argument.
+
+Usage:
+  chalkctl [flags]
+  chalkctl [command]
+
+Examples:
+  # Generate the cluster's secrets and install a node.
+  chalkctl gen secrets --cluster lab --recipient age1...
+  chalkctl install node1 --secrets lab.age \
+    --fingerprint 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+  # Run the next commands on the cluster prod of cluster files of several clusters.
+  chalkctl context set prod --file chalkos.yaml --cluster prod --secrets prod.age
+  chalkctl context use prod
+  chalkctl status
+
+Set up:
+  client       Manage client files
+  context      Select the cluster files, cluster and credentials commands use
+  gen          Generate files of a cluster
+  install      Install a node that waits in maintenance mode
+  secrets      Keep the secrets file in step with what the images declare
+  secureboot   Create Secure Boot keys and enrol them in a node's firmware
+
+Operate:
+  apply        Deliver nodes' config from the cluster files: short for config apply
+  cluster      Move a cluster between chalkctl and the chalkos controller
+  config       Deliver a node's config and act on its trial or pending config
+  disks        List a node's disks
+  logs         Show a node's journal
+  node         Manage one node: access, image, reboot and diagnostics
+  recovery-key Print a node's recovery key
+  rotate       Rotate a cluster's CA, its node issuer, or a material or group of materials of it
+  run          Run an operation of a flavor of the cluster's images
+  runs         Show a cluster's run record and the outputs chalkctl tracks
+  status       Show an installed node's status, or a line for each node of the cluster
+  storage      Manage a node's volumes
+  upgrade      Install new images on the cluster's nodes, or boot their previous ones again
+  validate     Check nodes' config against the schemas of their images
+
+Additional Commands:
+  completion   Generate the autocompletion script for the specified shell
+  help         Help about any command
+  version      Print the version and the git revision of the build
+
+Flags:
+      --context string      context to run the command with, of those chalkctl context list shows (default $CHALKOSCONTEXT, else ./chalkos.yaml when it exists and is not the current context's, else the current context)
+  -h, --help[=true|false]   help for chalkctl
+
+Use "chalkctl [command] --help" for more information about a command.

@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A partition for the node's data, on the system disk or on a disk of its own, which the node creates and mounts.",
+  "properties": {
+    "apiVersion": {
+      "const": "storage.chalkos.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "Volume"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "properties": {
+        "disk": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Glob the disk's model matches, such as `Samsung SSD 870*`."
+                },
+                "path": {
+                  "anyOf": [
+                    {
+                      "pattern": "^(?:/dev/.+)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Path of the disk below /dev, such as /dev/disk/by-id/…; excludes the selector keys."
+                },
+                "serial": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "The disk's serial number."
+                },
+                "size": {
+                  "anyOf": [
+                    {
+                      "pattern": "^(?:(<|<=|=|>=|>)? *([0-9]{1,18}|[0-9]{1,15}K|[0-9]{1,12}M|[0-9]{1,9}G|[0-9]{1,6}T|[0-9]{1,3}P))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Comparison the disk's size meets, such as `>= 1T`; the size has at most 18 digits without a suffix, and 15, 12, 9, 6 or 3 with K, M, G, T or P."
+                },
+                "type": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "nvme",
+                        "ssd",
+                        "hdd"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Kind of disk."
+                },
+                "wwn": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "The disk's World Wide Name."
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Disk the volume occupies on its own; null places it on the system disk.",
+          "x-chalkos-unique": [
+            {
+              "across": "kind",
+              "by": [
+                {
+                  "field": "path"
+                },
+                {
+                  "field": "model"
+                },
+                {
+                  "field": "serial"
+                },
+                {
+                  "field": "wwn"
+                },
+                {
+                  "field": "size"
+                },
+                {
+                  "field": "type"
+                }
+              ],
+              "hint": "a volume with a disk occupies it alone"
+            }
+          ]
+        },
+        "encryption": {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "tpm2",
+                    "none"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Encryption mode of the volume, over the node's; null takes the node's."
+            }
+          },
+          "type": "object"
+        },
+        "format": {
+          "default": "ext4",
+          "description": "File system of the volume; `raw` leaves a raw block device, which has no mountPoint.",
+          "enum": [
+            "ext4",
+            "xfs",
+            "btrfs",
+            "swap",
+            "raw"
+          ]
+        },
+        "mountPoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the volume is mounted; null leaves it unmounted.",
+          "x-chalkos-unique": [
+            {
+              "across": "kind",
+              "hint": "mount each volume at a path of its own"
+            }
+          ]
+        },
+        "repart": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Extra repart.d keys of the volume's partition: Priority, Weight, PaddingWeight, PaddingMinBytes, PaddingMaxBytes, GrowFileSystem, NoAuto, ReadOnly, Flags, UUID, and FactoryReset set to `no`. Type, Label, Encrypt, TPM2PCRs, Format, SizeMinBytes, SizeMaxBytes and MountPoint come from the typed options. Any other key is refused, such as CopyFiles and CopyBlocks, which copy from the host.",
+          "type": "object"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "pattern": "^(?:[0-9]{1,18}|[0-9]{1,15}K|[0-9]{1,12}M|[0-9]{1,9}G|[0-9]{1,6}T|[0-9]{1,3}P)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Size of the volume, such as `100G`, with at most 18 digits without a suffix, and 15, 12, 9, 6 or 3 with K, M, G, T or P; null fills the remaining space on its disk."
+        },
+        "exec": {
+          "default": false,
+          "description": "Whether programs on the volume may run. Volumes are mounted `nosuid,nodev,noexec`; `true` mounts the volume `exec,nosuid,nodev`. A volume mounted at one of the image's exec paths, such as a container runtime's state directory, takes that path's options instead. Changing it mounts the volume again.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Volume",
+  "type": "object",
+  "x-chalkos-kind": {
+    "group": "storage.chalkos.dev",
+    "kind": "Volume",
+    "multiple": true,
+    "rules": [
+      {
+        "description": "A volume stays on the disk it was created on: the system disk or a disk of its own.",
+        "messageExpression": "documents.filter(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, r != null && (v.disk == null ? \"system\" : n) != r.disk)))).map(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, \"Volume \" + n + \": disk \" + (v.disk == null ? \"system\" : n) + \" instead of \" + r.disk + \"; only a reinstall of \" + node.name + \" carries it out\")))).join(\"; \")",
+        "rule": "facts.recorded == null || documents.all(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, !(r != null && (v.disk == null ? \"system\" : n) != r.disk)))))",
+        "takes": "reinstall"
+      },
+      {
+        "description": "A disk reference that differs from the one the volume's disk was pinned by finds that disk.",
+        "messageExpression": "documents.filter(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error == \"\" && !facts.disks[n].same)))).map(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, \"Volume \" + n + \": disk reference \" + facts.disks[n].ref + \" resolves to \" + facts.disks[n].found + \", but the volume lives on \" + facts.disks[n].identity + \"; only a reinstall of \" + node.name + \" carries it out\")))).join(\"; \")",
+        "rule": "facts.recorded == null || documents.all(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error == \"\" && !facts.disks[n].same)))))",
+        "takes": "reinstall"
+      },
+      {
+        "description": "A disk reference that differs from the one the volume's disk was pinned by resolves.",
+        "messageExpression": "documents.filter(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error != \"\")))).map(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, \"Volume \" + n + \": disk reference \" + facts.disks[n].ref + \" cannot be resolved: \" + facts.disks[n].error + \"; \"\n+ (facts.disks[n].errorKind == \"noDisk\" ? \"fix the disk reference or plug in the disk it names\"\n  : facts.disks[n].errorKind == \"listDisks\" ? \"try again once the node can list its disks\"\n  : \"fix the disk reference\")\n)))).join(\"; \")",
+        "rule": "facts.recorded == null || documents.all(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error != \"\")))))",
+        "takes": "refuse"
+      },
+      {
+        "description": "A volume keeps its format and encryption, also the encryption it inherits from the SystemDisk, and does not shrink or take a fixed size where it filled its disk.",
+        "messageExpression": "documents.filter(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, r != null && (v.disk == null ? \"system\" : n) == r.disk && !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error == \"\" && !facts.disks[n].same) && !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error != \"\") && size([(v.format == \"raw\" ? \"\" : v.format) != r.format ? \"format \" + ((v.format == \"raw\" ? \"\" : v.format) == \"\" ? \"raw\" : (v.format == \"raw\" ? \"\" : v.format)) + \" instead of \" + (r.format == \"\" ? \"raw\" : r.format) : \"\",\n ((v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) != r.encryption ? \"encryption \" + (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) + \" instead of \" + r.encryption : \"\"),\n ((v.size == null ? \"\" : v.size) == r.size || (v.size == null ? \"\" : v.size) == \"\" ? \"\" : r.size == \"\" ? \"size \" + (v.size == null ? \"\" : v.size) + \" instead of filling its disk\" : bytes((v.size == null ? \"\" : v.size)) < bytes(r.size) ? \"smaller: \" + (v.size == null ? \"\" : v.size) + \" instead of \" + r.size : \"\")].filter(x, x != \"\")) > 0)))).map(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, \"Volume \" + n + \": \" + [(v.format == \"raw\" ? \"\" : v.format) != r.format ? \"format \" + ((v.format == \"raw\" ? \"\" : v.format) == \"\" ? \"raw\" : (v.format == \"raw\" ? \"\" : v.format)) + \" instead of \" + (r.format == \"\" ? \"raw\" : r.format) : \"\",\n ((v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) != r.encryption ? \"encryption \" + (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) + \" instead of \" + r.encryption : \"\"),\n ((v.size == null ? \"\" : v.size) == r.size || (v.size == null ? \"\" : v.size) == \"\" ? \"\" : r.size == \"\" ? \"size \" + (v.size == null ? \"\" : v.size) + \" instead of filling its disk\" : bytes((v.size == null ? \"\" : v.size)) < bytes(r.size) ? \"smaller: \" + (v.size == null ? \"\" : v.size) + \" instead of \" + r.size : \"\")].filter(x, x != \"\").join(\"; \") + \"; reset it with chalkctl storage reset \" + node.name + \" \" + n)))).join(\"; \")",
+        "rule": "facts.recorded == null || documents.all(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, !(r != null && (v.disk == null ? \"system\" : n) == r.disk && !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error == \"\" && !facts.disks[n].same) && !(v.disk != null && n in facts.disks && facts.disks[n].changed && facts.disks[n].error != \"\") && size([(v.format == \"raw\" ? \"\" : v.format) != r.format ? \"format \" + ((v.format == \"raw\" ? \"\" : v.format) == \"\" ? \"raw\" : (v.format == \"raw\" ? \"\" : v.format)) + \" instead of \" + (r.format == \"\" ? \"raw\" : r.format) : \"\",\n ((v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) != r.encryption ? \"encryption \" + (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) + \" instead of \" + r.encryption : \"\"),\n ((v.size == null ? \"\" : v.size) == r.size || (v.size == null ? \"\" : v.size) == \"\" ? \"\" : r.size == \"\" ? \"size \" + (v.size == null ? \"\" : v.size) + \" instead of filling its disk\" : bytes((v.size == null ? \"\" : v.size)) < bytes(r.size) ? \"smaller: \" + (v.size == null ? \"\" : v.size) + \" instead of \" + r.size : \"\")].filter(x, x != \"\")) > 0)))))",
+        "takes": "reset"
+      },
+      {
+        "description": "The pinned disk of a volume that the config creates or changes is plugged in.",
+        "messageExpression": "documents.filter(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, v.disk != null && n in facts.disks && facts.disks[n].pinned && !facts.disks[n].present && (r == null || (v.format == \"raw\" ? \"\" : v.format) != r.format || (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) != r.encryption || ((v.size == null ? \"\" : v.size) != r.size && !(isSize((v.size == null ? \"\" : v.size)) && isSize(r.size) && bytes((v.size == null ? \"\" : v.size)) == bytes(r.size))) || (v.mountPoint == null ? \"\" : v.mountPoint) != r.mountPoint))))).map(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, facts.disks[n].presentError != \"\"\n  ? \"Volume \" + n + \": the node cannot find its disk \" + n + \": \" + facts.disks[n].presentError + \"; try again once it can\"\n  : \"Volume \" + n + \": its disk \" + n + \" (\" + facts.disks[n].identity + \") is not plugged in; plug it in\"\n)))).join(\"; \")",
+        "rule": "facts.recorded == null || documents.all(n, cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, !(v.disk != null && n in facts.disks && facts.disks[n].pinned && !facts.disks[n].present && (r == null || (v.format == \"raw\" ? \"\" : v.format) != r.format || (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) != r.encryption || ((v.size == null ? \"\" : v.size) != r.size && !(isSize((v.size == null ? \"\" : v.size)) && isSize(r.size) && bytes((v.size == null ? \"\" : v.size)) == bytes(r.size))) || (v.mountPoint == null ? \"\" : v.mountPoint) != r.mountPoint))))))",
+        "takes": "refuse"
+      },
+      {
+        "description": "No volume the machine records is left out of the config.",
+        "messageExpression": "facts.recorded.volumes.filter(n, n != \"var\" && !(n in documents)).map(n, n in oldDocuments\n  ? \"Volume \" + n + \": the config removes it; only a reinstall of \" + node.name + \" removes a volume\"\n  : \"Volume \" + n + \": an earlier config of this image or another added it, with an upgrade or chalkctl config apply --staged, and it stays on the node; name it in this config too; only a reinstall of \" + node.name + \" removes it\").join(\"; \")\n",
+        "rule": "facts.recorded == null || facts.recorded.volumes.all(n, n == \"var\" || n in documents)",
+        "takes": "reinstall"
+      },
+      {
+        "description": "A new TPM2-encrypted volume, on a node with a fallback, comes with the fallback secret.",
+        "messageExpression": "\"Volume \" + documents.filter(n, !(n in facts.recorded.volumes) && cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) == \"tpm2\"))))[0] + \" is encrypted and the node's fallback is \" + config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0].encryption.fallback + \", but no fallback secret was sent\"",
+        "reason": "NO_FALLBACK_SECRET",
+        "rule": "facts.recorded == null || config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0].encryption.fallback == \"none\" || size(documents.filter(n, !(n in facts.recorded.volumes) && cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) == \"tpm2\"))))) == 0 || facts.fallback.sent",
+        "takes": "refuse"
+      },
+      {
+        "description": "The fallback secret that comes with a new TPM2-encrypted volume opens the node's fallback keyslot.",
+        "message": "the fallback secret does not match the node's existing fallback keyslot",
+        "rule": "facts.recorded == null || config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0].encryption.fallback == \"none\" || size(documents.filter(n, !(n in facts.recorded.volumes) && cel.bind(v, documents[n].spec, cel.bind(sd, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk.map(k, config[\"storage.chalkos.dev/v1alpha1\"].SystemDisk[k].spec)[0], cel.bind(r, n in facts.recorded.volumes ? facts.recorded.volumes[n] : null, (v.encryption.mode != null ? v.encryption.mode : sd.encryption.mode) == \"tpm2\"))))) == 0 || !facts.fallback.sent || facts.fallback.matches != false",
+        "takes": "refuse"
+      }
+    ],
+    "version": "v1alpha1"
+  }
+}

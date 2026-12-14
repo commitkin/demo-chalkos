@@ -1,0 +1,20 @@
+# The main cluster with a new encrypted volume on an empty disk for chalklab, an additive
+# change, and another Greeting, whose consumer restarts.
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: Cluster
+metadata: {name: test}
+spec:
+  flavor: chalktest
+  images:
+    test-metal: {source: {directory: images/test-metal}}
+  files: [cluster/*.yaml]
+---
+apiVersion: fleet.chalkos.dev/v1alpha1
+kind: MachinePool
+metadata: {name: test}
+spec:
+  clusterRef: {name: test}
+  imageName: test-metal
+  machines:
+    chalklab:
+      files: [nodes/chalklab/greeting-token.yaml, nodes/chalklab/system.yaml, nodes/chalklab/extra.yaml]

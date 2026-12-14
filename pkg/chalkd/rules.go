@@ -1,0 +1,40 @@
+package chalkd
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/chalkos-dev/chalkos/pkg/config"
+	"github.com/chalkos-dev/chalkos/pkg/facts"
+	"github.com/chalkos-dev/chalkos/pkg/jsonfile"
+	"github.com/chalkos-dev/chalkos/pkg/rules"
+)
+
+// factsFor is the loader of the facts of one delivery to the running image, or of an install, by
+// the facts the running image declares. Commands read next and old as rules see them, and the
+// fallback secret when they declare it. An image that does not run gets the facts it declares
+// itself, from stagedFacts.
+func (s *Server) factsFor(ctx context.Context, next, old config.Redacted, secret string) *facts.Loader {
+	run := s.Facts
+	if run == nil {
+		run = facts.Sandbox{}
+	}
+	l := facts.NewLoader(ctx, s.Loader.Contract.Facts, run)
+	l.Input = rules.FactInput(next, old)
+	l.Inputs = map[string]any{facts.FallbackSecret: secret}
+	return l
+}
+
+// jsonValue is v as a fact read from JSON holds it, for a fact that stands in for a file, such as
+// the storage a change is yet to make.
+func jsonValue(v any) any {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var out any
+	if err := jsonfile.DecodeExact(data, &out); err != nil {
+		return nil
+	}
+	return out
+}

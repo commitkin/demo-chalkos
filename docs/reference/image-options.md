@@ -1,0 +1,312 @@
+---
+title: "Image options"
+description: "The options of chalkos's node modules that an image's NixOS modules set"
+---
+
+# Image options
+
+This page is for image authors who set the options of chalkos's node modules in an image's
+NixOS modules, the `modules` of [mkImage and mkImages](mkimages.md). Every image and the
+installer carry these modules. The options an extension uses to declare kinds, facts, outputs
+and effects are on [Extension API](extension-api.md).
+
+## Disk { #disk }
+
+The sizes of the partitions an image's build lays out.
+
+### `chalkos.disk.espSize` { #chalkosdiskespsize }
+
+Type: string · Default: `"1G"` · Declared in: [modules/node/base/disk.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/disk.nix)
+
+Size of the EFI system partition, which holds the UKIs of both slots; at least 260M, the smallest systemd-repart formats as vfat.
+
+### `chalkos.disk.stateSize` { #chalkosdiskstatesize }
+
+Type: string · Default: `"128M"` · Declared in: [modules/node/base/disk.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/disk.nix)
+
+Size of the STATE partition holding the node's config and secrets; at least 64M, the smallest encrypted ext4 partition systemd-repart makes.
+
+### `chalkos.disk.storeSize` { #chalkosdiskstoresize }
+
+Type: string or null · Default: `"3G"` · Declared in: [modules/node/base/disk.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/disk.nix)
+
+Size of each store slot's erofs data partition; null sizes it to its contents, for
+images that are never upgraded.
+
+### `chalkos.disk.storeVeritySize` { #chalkosdiskstoreveritysize }
+
+Type: string or null · Default: `"128M"` · Declared in: [modules/node/base/disk.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/disk.nix)
+
+Size of each store slot's dm-verity hash partition; null sizes it to its contents. The
+image build fails when the hash tree takes more than 80% of it. With 4 KiB blocks the
+tree needs up to about 1/128 of storeSize.
+
+## Storage { #storage }
+
+The directories below the noexec VAR and root that programs run from.
+
+### `chalkos.storage.execPaths` { #chalkosstorageexecpaths }
+
+Type: map of submodule · Default: `{ }` · Declared in: [modules/node/base/exec-paths.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/exec-paths.nix)
+
+Directories programs run from, below the noexec VAR or root, by absolute path. Each is
+mounted onto itself with `exec` and `nosuid` or `suid`, `nodev` or `dev`, after the file
+systems it lies on, VAR or a Volume, and before the units that need it, which name it in
+`RequiresMountsFor`. A Volume mounted at the path itself takes these options instead of its
+own. Paths hold no spaces or `=`.
+
+Example:
+
+```nix
+{
+  "/var/lib/acmedb" = {
+    suid = true;
+  };
+}
+```
+
+The options within each, by their path below `chalkos.storage.execPaths`:
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `<name>.dev`{ #chalkosstorageexecpathsdev } | boolean | `false` | Whether device files below the path open as devices. |
+| `<name>.suid`{ #chalkosstorageexecpathssuid } | boolean | `false` | Whether set-user-ID and set-group-ID files below the path take effect. |
+
+## Kernel { #kernel }
+
+The kernel modules an image carries.
+
+### `chalkos.kernel.allModules` { #chalkoskernelallmodules }
+
+Type: boolean · Default: `false` · Declared in: [modules/node/kernel.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/kernel.nix)
+
+Carry every module of the kernel instead of the groups and names.
+
+### `chalkos.kernel.extraModules` { #chalkoskernelextramodules }
+
+Type: list of string · Default: `[ ]` · Declared in: [modules/node/kernel.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/kernel.nix)
+
+Kernel modules the image carries besides its groups, with what they depend on. A name
+the kernel does not know fails the build.
+
+Example: `[ "kvm_amd" ]`
+
+### `chalkos.kernel.groups` { #chalkoskernelgroups }
+
+Type: map of submodule · Default: `{ }` · Declared in: [modules/node/kernel.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/kernel.nix)
+
+Groups of kernel modules by name, which `chalkos.kernel.moduleGroups` selects. chalkos
+declares the groups of the hardware an image may run on and of its base software:
+`can`, `filesystems`, `gpu`, `industrial`, `infiniband`, `media`, `network`, `platform`, `sound`, `storage`, `virtualisation` and `wireless`. The module of a feature declares the group the feature
+needs, such as the base firewall's `firewall`, and adds it to
+`chalkos.kernel.moduleGroups` while the feature is on.
+
+The options within each, by their path below `chalkos.kernel.groups`:
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `<name>.directories`{ #chalkoskernelgroupsdirectories } | list of string | `[ ]` | Directories of the kernel's module tree, relative to its `kernel/` directory, whose modules the group holds, with those of their subdirectories. A directory without modules fails the build. Example: `[ "drivers/net/ethernet" ]` |
+| `<name>.modules`{ #chalkoskernelgroupsmodules } | list of string | `[ ]` | Kernel modules the group holds besides those of its directories. A name the kernel does not know fails the build. Example: `[ "tun" ]` |
+
+### `chalkos.kernel.moduleGroups` { #chalkoskernelmodulegroups }
+
+Type: list of string · Default: `[ ]` · Declared in: [modules/node/kernel.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/kernel.nix)
+
+Groups of `chalkos.kernel.groups` whose modules the image carries. Every image carries
+`storage`, `network`, `virtualisation`, `filesystems`, `platform` and `firewall`; the flavor an image runs adds the groups it
+needs, and an image's modules add to them, for example `[ "gpu" ]`; `lib.mkForce`
+replaces them. A name that `chalkos.kernel.groups` does not declare fails the
+evaluation. Modules from `boot.extraModulePackages` are always included whole, with the
+modules of the kernel they depend on.
+
+Example: `[ "gpu" ]`
+
+### `chalkos.kernel.modulePolicy.enable` { #chalkoskernelmodulepolicyenable }
+
+Type: boolean · Default: `true` · Declared in: [modules/node/base/module-policy.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/module-policy.nix)
+
+Whether the kernel loads modules from the image's verity store and its initrd alone. The
+image carries an IPE policy that allows those two and denies every other module, which
+`chalkbuild sign` signs with the Secure Boot db key. A node whose firmware has the key in
+db enforces it from the initrd on; a node without Secure Boot boots without it, and
+`chalkctl status` says so.
+
+## Forwarding { #forwarding }
+
+Whether the node forwards packets between its interfaces.
+
+### `chalkos.forwarding.enable` { #chalkosforwardingenable }
+
+Type: boolean · Default: `false` · Declared in: [modules/node/network.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/network.nix)
+
+Whether the node forwards IPv4 and IPv6 packets between its interfaces, as a node that runs
+containers or routes between networks does. A flavor that needs it turns it on.
+
+## Upgrade and health { #upgrade-and-health }
+
+How many times systemd-boot boots a new image before it falls back, and when a boot of it is healthy.
+
+### `chalkos.upgrade.bootTries` { #chalkosupgradeboottries }
+
+Type: integer of at least 1 · Default: `3` · Declared in: [modules/node/upgrade.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/upgrade.nix)
+
+How often systemd-boot boots this image after an upgrade installed it before it falls
+back to the image the node ran before, unless a boot was found healthy first.
+
+### `chalkos.upgrade.healthIgnoreUnits` { #chalkosupgradehealthignoreunits }
+
+Type: list of string · Default: `[ ]` · Declared in: [modules/node/upgrade.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/upgrade.nix)
+
+Units of the boot whose failure leaves the node healthy. Only units multi-user.target and
+sysinit.target pull in count; jobs that timers and sockets start never do. A config's trial
+ignores them too.
+
+Example: `[ "example-sync.service" ]`
+
+### `chalkos.upgrade.healthTimeout` { #chalkosupgradehealthtimeout }
+
+Type: integer of at least 1 · Default: `300` · Declared in: [modules/node/upgrade.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/upgrade.nix)
+
+Seconds a boot of this image that systemd-boot counts has to become healthy. Then
+chalkd reboots the node, so the boot loader tries again or falls back. A boot that is
+not healthy this long after systemd finished starting it has settled, also when it is not
+counted, and chalkctl stops waiting for it.
+
+### `chalkos.upgrade.healthUnits` { #chalkosupgradehealthunits }
+
+Type: list of string · Default: `[ ]` · Declared in: [modules/node/upgrade.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/upgrade.nix)
+
+Units that must be active for a boot to be healthy, such as a flavor's services, by their
+full names. A unit still starting keeps the boot waiting, and the health check names the
+status text a `Type=notify` service last reported, as what it waits for. A config's trial
+checks them too.
+
+Example: `[ "acmedb-agent.service" ]`
+
+## Console { #console }
+
+The kernel's consoles, where the boot and its passphrase prompts appear, whether chalkd serves the console on the machine's screen, and whether the console may act on the node.
+
+### `chalkos.consoles` { #chalkosconsoles }
+
+Type: non-empty (list of string matching the pattern [A-Za-z0-9]+(,[A-Za-z0-9]+)*) · Default: `[ "ttyS0,115200" "tty0" ]` · Declared in: [modules/node/consoles.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/consoles.nix)
+
+The kernel's consoles in order, each as the kernel's `console=` takes it, such as
+`ttyS0,115200` for the first serial port at 115200 baud or `tty0` for the screen. The
+kernel prints on every one, and systemd asks for each passphrase and recovery key on every
+one, so any of them can answer. An image whose modules set the list twice fails to build,
+unless one of them uses `lib.mkDefault` or `lib.mkForce`.
+
+The last entry becomes `/dev/console`, where systemd's boot status, the emergency messages and
+chalkd's lines (its fingerprint and addresses among them) appear. While it is `tty0` or
+`tty1` and the console runs on tty1, chalkd keeps off `/dev/console` and the console shows
+the fingerprint and addresses. While it is a virtual terminal, `chalkos-serial-log@` copies
+chalkd's lines from the journal to every serial port of the list (`ttyS0`, `ttyAMA0`,
+`ttyUSB0`, `hvc0`, …), so a BMC's serial-over-LAN shows them. An entry of another form,
+such as `uart8250,mmio32,0xfe215040`, gets only the kernel's messages. No entry gets a login
+prompt: no account logs in on a node.
+
+The `metal` platform, a platform of your own and the installer put the screen last; `kvm`
+has the first serial port alone. Where people watch a BMC's serial-over-LAN, put that port
+last, such as `[ "tty0" "ttyS0,115200" ]`, so the boot's status and the emergency messages
+appear there too.
+
+Example: `[ "tty0" "ttyS1,115200" ]`
+
+### `chalkos.console.actions.enable` { #chalkosconsoleactionsenable }
+
+Type: boolean · Default: `true` · Declared in: [modules/node/console.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/console.nix)
+
+Whether the console may reboot and shut down the node, roll back its image and its
+config, clear its fence, and run the image's diagnostics of operators. Anyone at the machine's keyboard
+can use them; chalkd refuses them on the console's socket when this is false, and the
+console runs the diagnostics of readers alone.
+
+### `chalkos.console.enable` { #chalkosconsoleenable }
+
+Type: boolean · Default: `true` · Declared in: [modules/node/console.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/console.nix)
+
+Whether the console runs on the machine's screen, tty1, in place of a login prompt.
+chalkd serves it, chalkos-console, through the socket `/run/chalkd/console.sock`, which
+root alone reaches, without TLS. The console holds no certificate: it calls what the API
+reference says the console may call.
+
+## Debug and maintenance { #debug-and-maintenance }
+
+The debug tools an image carries, whether its build lets a shell in, and the Bootstrap CA whose clients its maintenance mode accepts.
+
+### `chalkos.debug.tools` { #chalkosdebugtools }
+
+Type: boolean · Default: `false` · Declared in: [modules/node/base/closure.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/closure.nix)
+
+Add bash, coreutils, grep, sed, findutils, procps, iproute2 and util-linux to the system
+path; systemd, less, nftables and kmod are on it already. Without the debug tools the
+system path holds no shell, and the build fails when a shell gets into the image unless
+[`chalkos.shell.allow`](#chalkosshellallow) is set. With them the image carries bash and
+allows a shell, and still has no `/bin/sh`. Nodes have no logins; a flavor that runs
+workloads may reach the tools from a privileged workload on the node.
+
+### `chalkos.shell.allow` { #chalkosshellallow }
+
+Type: boolean · Default: `false` · Declared in: [modules/node/base/closure.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/closure.nix)
+
+Let a shell, such as bash, dash or busybox, into the image's system or its initrd. Without
+it the build fails when one gets in, and names the shell's store paths and what references
+them. Nodes run no shell: nothing on them needs one, and a shell an attacker finds is the
+first tool they use.
+
+Set it on an image whose own units, outputs' checks, validators or diagnostics are shell
+scripts, such as those `pkgs.writeShellScript` and `pkgs.writeShellApplication` write,
+and to keep a package whose scripts the image does not run. A script still names its
+shell by its store path: the image has no `/bin/sh` either way.
+[Keep an image shell-free](../build/shell-free.md) shows how to find what brings a shell
+in and how to do without it. The debug tools allow a shell too.
+
+### `chalkos.maintenance.bootstrapCA` { #chalkosmaintenancebootstrapca }
+
+Type: path or null · Default: `null` · Declared in: [modules/node/chalkd.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/chalkd.nix)
+
+The bootstrap CA the image carries, from which chalkd in maintenance mode accepts client
+certificates; null accepts any client until the node is installed. mkImage and mkInstaller
+set it, in every image and the installer, from their
+[`bootstrapCA`](mkimages.md#bootstrapca) argument, which describes the file; the image's
+build refuses a file that holds a private key.
+
+## Set by mkImage { #set-by-mkimage }
+
+mkImage sets these from its arguments; a module reads them rather than setting them.
+
+### `chalkos.image.name` { #chalkosimagename }
+
+Type: string or null · Default: `null` · Declared in: [modules/node/settings.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/settings.nix)
+
+The image's name, which mkImage sets, recorded as `CHALKOS_IMAGE` in its os-release and
+as `name` in its image directory's `metadata.json`. `chalkctl upgrade --image` upgrades
+the nodes running an image of this name. null on the installer, which is no node image.
+No check compares it: a node may change the image it runs through an upgrade, and the
+image's schemas decide which config it takes.
+
+### `chalkos.platform.name` { #chalkosplatformname }
+
+Type: string matching `[a-z0-9][a-z0-9-]*` or null · Default: `null` · Declared in: [modules/node/settings.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/settings.nix)
+
+The platform the image is built for, mkImage's `platform`, which mkImage sets; null on
+the installer, which installs images of every platform. A node refuses an image of another
+platform, and translates its config for its own.
+
+### `chalkos.provenance.revision` { #chalkosprovenancerevision }
+
+Type: string or null · Default: `null` · Declared in: [modules/node/base/image-directory.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/image-directory.nix)
+
+The git revision `metadata.json` records; mkImage sets it from its
+[`revision`](mkimages.md#revision) argument.
+
+### `chalkos.provenance.tag` { #chalkosprovenancetag }
+
+Type: string or null · Default: `null` · Declared in: [modules/node/base/image-directory.nix](https://github.com/chalkos-dev/chalkos/blob/main/modules/node/base/image-directory.nix)
+
+The git tag `metadata.json` records; mkImage sets it from its [`tag`](mkimages.md#tag)
+argument.
+
+Sources: the option declarations of the node modules in `modules/node/`, through
+nixosOptionsDoc.

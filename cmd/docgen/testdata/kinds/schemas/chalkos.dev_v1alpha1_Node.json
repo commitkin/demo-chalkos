@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The node's identity.",
+  "type": "object",
+  "properties": {
+    "apiVersion": { "const": "chalkos.dev/v1alpha1" },
+    "kind": { "const": "Node" },
+    "metadata": { "type": "object" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostname"],
+      "properties": {
+        "hostname": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Host name set at boot."
+        },
+        "type": {
+          "anyOf": [{ "enum": ["controlplane", "worker"] }, { "type": "null" }],
+          "default": null,
+          "description": "What the node is in its cluster.",
+          "x-chalkos-rules": [{ "rule": "self == oldSelf", "message": "the type is fixed", "takes": "refuse" }]
+        }
+      }
+    }
+  },
+  "x-chalkos-kind": {
+    "group": "chalkos.dev", "version": "v1alpha1", "kind": "Node", "multiple": false,
+    "rules": [{ "rule": "size(documents) == 1", "message": "one Node", "takes": "refuse" }]
+  }
+}

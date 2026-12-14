@@ -1,0 +1,125 @@
+// Package flavor defines how chalkctl's flavors plug in. A Plugin is given to chalkctl.New, adds
+// to it through the optional interfaces below, which chalkctl finds by type assertion, and reaches
+// nodes through Host. Each interface says whether chalkctl asks every plugin it knows or only the
+// plugin of the flavor a node's Info names. A plugin's Flavor is its SDK flavor, whose optional
+// parts of pkg/sdk/flavor chalkctl calls itself or passes the SDK: image facts, linked validators,
+// the filter of a node's documents, the payloads of a delivery, roles and cluster checks.
+package flavor
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/chalkos-dev/chalkos/pkg/client"
+	"github.com/chalkos-dev/chalkos/pkg/clustersecrets"
+	"github.com/chalkos-dev/chalkos/pkg/materials"
+	"github.com/chalkos-dev/chalkos/pkg/pki"
+	sdkflavor "github.com/chalkos-dev/chalkos/pkg/sdk/flavor"
+)
+
+// Plugin is what chalkctl adds for a flavor.
+type Plugin interface {
+	// Flavor is the flavor's part shared by every program; its Name is the flavor, as a node's
+	// Info names it.
+	Flavor() sdkflavor.Flavor
+}
+
+// Commands is a plugin that adds commands. chalkctl adds those of every plugin it knows.
+type Commands interface {
+	// Commands are the flavor's commands by the group they join: "" for chalkctl itself, or a
+	// group's name, such as "node".
+	Commands(h Host) map[string][]*cobra.Command
+	// Title titles the group of the flavor's commands at chalkctl's root in its help, such as
+	// Kubernetes.
+	Title() string
+}
+
+// CutoffWarning is a plugin whose cluster's own software accepts credentials of a node that a
+// cutoff can't refuse, as Kubernetes's API server accepts kubelet client certificates.
+// chalkctl asks the plugin of the flavor of the cluster whose cluster files list the node.
+type CutoffWarning interface {
+	// CutoffWarning warns of what still accepts name's credentials issued before cutoff in the
+	// cluster, whose node's image declares d; "" when nothing does.
+	CutoffWarning(cluster, name string, cutoff time.Time, d *materials.Declarations) string
+}
+
+// Options is a plugin that adds flags to the commands that run the orchestration engine, whose
+// values its SDK flavor's engine.Policy reads as the run's options. chalkctl asks every plugin it
+// knows.
+type Options interface {
+	// UpgradeOptions registers the flavor's flags of chalkctl upgrade and chalkctl node reboot on
+	// fs and returns a function that gives their values once parsed, by option name, such as
+	// "allowDowntime": "true".
+	UpgradeOptions(fs *pflag.FlagSet) func() map[string]string
+	// ApplyOptions registers the flavor's flags of chalkctl config apply on fs and returns a
+	// function that gives their values once parsed, by option name.
+	ApplyOptions(fs *pflag.FlagSet) func() map[string]string
+}
+
+// Host is what chalkctl gives its plugins' commands.
+type Host interface {
+	// Stdout is the standard output of the command that runs.
+	Stdout() io.Writer
+	// Stderr is the standard error of the command that runs.
+	Stderr() io.Writer
+	// Table writes aligned columns, separated by tabs, to standard output once flushed.
+	Table() *tabwriter.Writer
+	// Command makes cmd run run with the environment and streams of the command that runs.
+	Command(cmd *cobra.Command, run func(h Host, ctx context.Context, args []string) error) *cobra.Command
+	// Confirm asks on the terminal before a command that declares Meta.Confirms does what, a
+	// clause such as "registry delete deletes the tags 1.0 and latest with the digest", and fails
+	// unless the answer agrees: y, or typed when it is not empty, such as a node's name. With --yes
+	// it goes ahead without asking; without a terminal it refuses and names --yes.
+	Confirm(ctx context.Context, what, typed string) error
+	// Cluster loads the cluster the flags name.
+	Cluster(ctx context.Context, f ClusterFlags) (Cluster, error)
+	// Target addresses the node with the flags' credentials: the client file or the secrets file,
+	// at --address or else at the cluster files' address.
+	Target(ctx context.Context, f NodeFlags, name string) (Target, error)
+	// Nodes reaches the cluster's nodes with the flags' credentials, each at the address --address
+	// gives for it or else at the cluster files'. A bare --address ADDR is via's; without via,
+	// Nodes refuses one.
+	Nodes(ctx context.Context, f NodeFlags, via string) (sdkflavor.Nodes, error)
+	// Fence takes the run lock of the cluster the flags name and a fencing token newer than the
+	// fences the nodes of read hold, the nodes the command calls, for a command that changes the
+	// cluster: every call made with the returned context carries the token. Nil read reads every
+	// node the flags reach. one is the node a bare --address reaches, as Nodes's via; what names
+	// the command in the lock, such as "backup". done releases the lock once the command
+	// ended.
+	Fence(ctx context.Context, f NodeFlags, one, what string, read []string) (_ context.Context, done func(), err error)
+	// Secrets reads the secrets file the flags name.
+	Secrets(ctx context.Context, f SecretsFlags) (clustersecrets.Secrets, error)
+	// ClientTLS is the TLS config of the flags' credentials, the client file or the secrets file,
+	// for a service of the nodes other than chalkd: their client certificate, and the cluster CAs
+	// as the roots it verifies the nodes' certificates by. role is the role the credentials grant.
+	ClientTLS(ctx context.Context, f NodeFlags) (config *tls.Config, role pki.Role, err error)
+}
+
+// Cluster is what chalkctl knows of the cluster from its cluster files. Its Documents are the
+// node's as the cluster files give them, after the sdkflavor.Documents filter of every flavor
+// chalkctl knows.
+type Cluster interface {
+	sdkflavor.Cluster
+	// RequireNodes refuses a partial cluster for the command, which needs the nodes' config.
+	RequireNodes(command string) error
+}
+
+// Target is a node of the cluster with the credentials chalkctl reaches it with.
+type Target interface {
+	Name() string
+	Cluster() Cluster
+	// Dial connects to the installed node, verified by the cluster CA and its name.
+	Dial() (*client.Conn, error)
+	// Call runs fn on a connection to the installed node; fn's error carries the node's name in
+	// place of <node>.
+	Call(fn func(conn *client.Conn) error) error
+	// Nodes reaches the cluster's nodes with the target's credentials, each at the address
+	// --address gave for it or else at the cluster files'.
+	Nodes() sdkflavor.Nodes
+}

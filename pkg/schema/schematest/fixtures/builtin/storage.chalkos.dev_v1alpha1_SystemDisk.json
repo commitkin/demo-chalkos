@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The disk that holds the node's system region and VAR, and the encryption of the node's storage.",
+  "properties": {
+    "apiVersion": {
+      "const": "storage.chalkos.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "SystemDisk"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "properties": {
+        "disk": {
+          "additionalProperties": false,
+          "description": "Disk holding the system region and VAR.",
+          "properties": {
+            "model": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Glob the disk's model matches, such as `Samsung SSD 870*`."
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:/dev/.+)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Path of the disk below /dev, such as /dev/disk/by-id/…; excludes the selector keys."
+            },
+            "serial": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The disk's serial number."
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:(<|<=|=|>=|>)? *([0-9]{1,18}|[0-9]{1,15}K|[0-9]{1,12}M|[0-9]{1,9}G|[0-9]{1,6}T|[0-9]{1,3}P))$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Comparison the disk's size meets, such as `>= 1T`; the size has at most 18 digits without a suffix, and 15, 12, 9, 6 or 3 with K, M, G, T or P."
+            },
+            "type": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "nvme",
+                    "ssd",
+                    "hdd"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Kind of disk."
+            },
+            "wwn": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The disk's World Wide Name."
+            }
+          },
+          "type": "object"
+        },
+        "encryption": {
+          "additionalProperties": false,
+          "properties": {
+            "fallback": {
+              "default": "recovery-key",
+              "description": "Second keyslot asked for on the console when TPM2 unsealing fails.",
+              "enum": [
+                "recovery-key",
+                "password",
+                "none"
+              ]
+            },
+            "mode": {
+              "default": "tpm2",
+              "description": "Encryption of STATE, VAR and volumes: `tpm2` seals a LUKS2 key to PCR 7, `none` uses no encryption.",
+              "enum": [
+                "tpm2",
+                "none"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "var": {
+          "additionalProperties": false,
+          "properties": {
+            "encryption": {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "tpm2",
+                        "none"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Encryption mode of VAR, over the node's; null takes the node's."
+                }
+              },
+              "type": "object"
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:[0-9]{1,18}|[0-9]{1,15}K|[0-9]{1,12}M|[0-9]{1,9}G|[0-9]{1,6}T|[0-9]{1,3}P)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Size of VAR, such as `20G`, with at most 18 digits without a suffix, and 15, 12, 9, 6 or 3 with K, M, G, T or P; null fills the remaining space on the system disk."
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "disk"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "SystemDisk",
+  "type": "object",
+  "x-chalkos-kind": {
+    "group": "storage.chalkos.dev",
+    "kind": "SystemDisk",
+    "multiple": false,
+    "rules": [
+      {
+        "description": "VAR keeps its format, encryption and size; a larger VAR, or one that fills the disk, is accepted.",
+        "messageExpression": "cel.bind(sd, documents.map(n, documents[n].spec)[0], cel.bind(r, facts.recorded.volumes[\"var\"], \"VAR: \" + [r.format != \"ext4\" ? \"format ext4 instead of \" + (r.format == \"\" ? \"none\" : r.format) : \"\",\n ((sd.var.encryption.mode != null ? sd.var.encryption.mode : sd.encryption.mode) != r.encryption ? \"encryption \" + (sd.var.encryption.mode != null ? sd.var.encryption.mode : sd.encryption.mode) + \" instead of \" + r.encryption : \"\"),\n ((sd.var.size == null ? \"\" : sd.var.size) == r.size || (sd.var.size == null ? \"\" : sd.var.size) == \"\" ? \"\" : r.size == \"\" ? \"size \" + (sd.var.size == null ? \"\" : sd.var.size) + \" instead of filling its disk\" : bytes((sd.var.size == null ? \"\" : sd.var.size)) < bytes(r.size) ? \"smaller: \" + (sd.var.size == null ? \"\" : sd.var.size) + \" instead of \" + r.size : \"\")].filter(x, x != \"\").join(\"; \") + \"; only a reinstall of \" + node.name + \" carries it out\"))",
+        "rule": "facts.recorded == null || !(\"var\" in facts.recorded.volumes) || size(documents) != 1 || cel.bind(sd, documents.map(n, documents[n].spec)[0], cel.bind(r, facts.recorded.volumes[\"var\"], size([r.format != \"ext4\" ? \"format ext4 instead of \" + (r.format == \"\" ? \"none\" : r.format) : \"\",\n ((sd.var.encryption.mode != null ? sd.var.encryption.mode : sd.encryption.mode) != r.encryption ? \"encryption \" + (sd.var.encryption.mode != null ? sd.var.encryption.mode : sd.encryption.mode) + \" instead of \" + r.encryption : \"\"),\n ((sd.var.size == null ? \"\" : sd.var.size) == r.size || (sd.var.size == null ? \"\" : sd.var.size) == \"\" ? \"\" : r.size == \"\" ? \"size \" + (sd.var.size == null ? \"\" : sd.var.size) + \" instead of filling its disk\" : bytes((sd.var.size == null ? \"\" : sd.var.size)) < bytes(r.size) ? \"smaller: \" + (sd.var.size == null ? \"\" : sd.var.size) + \" instead of \" + r.size : \"\")].filter(x, x != \"\")) == 0))",
+        "takes": "reinstall"
+      }
+    ],
+    "version": "v1alpha1"
+  }
+}

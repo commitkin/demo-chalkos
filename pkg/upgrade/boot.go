@@ -1,0 +1,81 @@
+package upgrade
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf16"
+
+	"github.com/chalkos-dev/chalkos/pkg/esp"
+	"github.com/chalkos-dev/chalkos/pkg/secureboot"
+)
+
+// Booted finds the entry the node booted: the one systemd-boot says it selected, which must boot
+// the running store; without that variable, as when firmware started the UKI itself, the one
+// that boots the running store.
+func Booted(entries []esp.Entry, efivars string, running []byte) (esp.Entry, error) {
+	selected, err := loaderString(efivars, "LoaderEntrySelected")
+	if err != nil {
+		return esp.Entry{}, err
+	}
+	for _, e := range entries {
+		switch {
+		case selected != "" && e.ID != strings.ToLower(selected):
+		case !bytes.Equal(e.RootHash, running):
+			if selected != "" {
+				return esp.Entry{}, fmt.Errorf("the boot loader entry %s does not boot the running store", selected)
+			}
+		default:
+			return e, nil
+		}
+	}
+	if selected != "" {
+		return esp.Entry{}, fmt.Errorf("the boot loader entry %s the node booted is not on the ESP", selected)
+	}
+	return esp.Entry{}, errors.New("no UKI on the ESP boots the running store")
+}
+
+// loaderVendor is the vendor of systemd-boot's EFI variables.
+const loaderVendor = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+
+// loaderString reads a string variable of systemd-boot; "" when it is not set.
+func loaderString(efivars, name string) (string, error) {
+	data, err := secureboot.ReadVariable(efivars, name, loaderVendor)
+	if err != nil || data == nil {
+		return "", err
+	}
+	if len(data)%2 != 0 {
+		return "", fmt.Errorf("the EFI variable %s is not UTF-16", name)
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[2*i:])
+	}
+	return strings.TrimRight(string(utf16.Decode(units)), "\x00"), nil
+}
+
+// RebootHelps says whether rebooting after a boot that was not found healthy leads systemd-boot
+// on, and why: to another try while the booted entry has tries left, or on its last try to an
+// entry it falls back to. Rebooting a boot the loader does not count, or one with nothing to fall
+// back to, would boot the same image again, endlessly. running is the root hash of the store the
+// node runs.
+func RebootHelps(entries []esp.Entry, efivars string, running []byte) (bool, string) {
+	booted, err := Booted(entries, efivars, running)
+	if err != nil {
+		return false, err.Error()
+	}
+	switch {
+	case booted.TriesLeft < 0:
+		return false, fmt.Sprintf("the boot loader does not count the boots of %s", booted.File)
+	case booted.TriesLeft > 0:
+		return true, fmt.Sprintf("%s has %d tries left", booted.File, booted.TriesLeft)
+	}
+	for _, e := range entries {
+		if fallsBackTo(e, booted, running) {
+			return true, fmt.Sprintf("%s used up its tries, and the boot loader falls back to %s", booted.File, e.File)
+		}
+	}
+	return false, fmt.Sprintf("%s used up its tries, and there is no image to fall back to", booted.File)
+}

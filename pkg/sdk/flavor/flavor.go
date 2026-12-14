@@ -1,0 +1,174 @@
+// Package flavor is what a flavor declares once for every program: the SDK, chalkctl, chalkd and
+// the console find its optional parts by type assertion on a Flavor, and each program's adapter
+// package adds only what needs that program's runtime: chalkd's Node, chalkctl's commands and
+// terminal, the console's TUI. It imports low-level packages alone, so pkg/sdk, pkg/sdk/rotation
+// and every flavor's own packages import it.
+package flavor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/chalkos-dev/chalkos/pkg/client"
+	"github.com/chalkos-dev/chalkos/pkg/config"
+	"github.com/chalkos-dev/chalkos/pkg/outputs"
+	"github.com/chalkos-dev/chalkos/pkg/schema"
+)
+
+// Flavor is a flavor's part shared by every program.
+type Flavor interface {
+	// Name is the flavor, as /etc/chalkos/flavor and a node's Info name it.
+	Name() string
+}
+
+// Set is the flavors a program knows; the zero Set serves plain images.
+type Set []Flavor
+
+// Check refuses two flavors of one name.
+func (s Set) Check() error {
+	seen := map[string]bool{}
+	for _, f := range s {
+		if seen[f.Name()] {
+			return fmt.Errorf("two flavors are called %s", f.Name())
+		}
+		seen[f.Name()] = true
+	}
+	return nil
+}
+
+// Hooks are the flavors of s that implement the part T, in the set's order.
+func Hooks[T any](s Set) []T {
+	var list []T
+	for _, f := range s {
+		if h, ok := f.(T); ok {
+			list = append(list, h)
+		}
+	}
+	return list
+}
+
+// NodeDocuments are the documents a node gets of docs, after every flavor's Documents filter.
+func (s Set) NodeDocuments(docs []config.Document) []config.Document {
+	for _, d := range Hooks[Documents](s) {
+		docs = d.NodeDocuments(docs)
+	}
+	return docs
+}
+
+// Validators is a flavor that links the Go code of its images' validator programs, which run
+// in-process wherever config is checked against a node's image, so config is refused before it
+// reaches the node. The image runs its own programs again, which decide.
+type Validators interface {
+	// Validators are the flavor's validators that an image of the schemas runs, by the names the
+	// image gives them; none for an image without the flavor's kinds.
+	Validators(s *schema.Schemas) []outputs.LinkedValidator
+}
+
+// Documents is a flavor that filters the documents a node gets.
+type Documents interface {
+	// NodeDocuments are the documents of a node's files that the node gets: docs or a new slice,
+	// with no document changed.
+	NodeDocuments(docs []config.Document) []config.Document
+}
+
+// Roles is a flavor whose nodes take parts in its cluster that change how a rollout treats
+// them.
+type Roles interface {
+	// DeclaredRole reads the node's part from the cluster's documents: its Names and whether it is
+	// a Coordinator. It does not know whether the node serves the cluster yet, so Member and Held
+	// stay unset.
+	DeclaredRole(c Cluster, node string) (Role, error)
+	// ObservedRole asks the node conn reaches for its part.
+	ObservedRole(ctx context.Context, conn *client.Conn) (Role, error)
+}
+
+// Role is a node's part in its flavor's cluster.
+type Role struct {
+	// Names are the flavor's names of the part, such as "controlplane".
+	Names []string
+	// Coordinator is set for a node that acts for the others; coordinators go first, one at a
+	// time.
+	Coordinator bool
+	// Member is set for a node that serves the cluster, which a rollout releases only once it does
+	// again, and which stays held after it fell back.
+	Member bool
+	// Held completes "it stays" for a held member, such as "cordoned".
+	Held string
+}
+
+// NodeIssuerHolders is a flavor some of whose nodes hold the node issuer and renew node
+// certificates with it, as Kubernetes's control planes do.
+type NodeIssuerHolders interface {
+	// NodeIssuerHolders are the cluster's nodes that hold the node issuer.
+	NodeIssuerHolders(c Cluster) []string
+}
+
+// ClusterChecks is a flavor that checks a cluster's nodes together.
+type ClusterChecks interface {
+	// CheckCluster refuses the cluster's nodes when their documents do not go together, such as
+	// nodes of one cluster that describe it differently.
+	CheckCluster(c Cluster) error
+	// ClusterWarnings are what the documents of the cluster's nodes together warrant a warning
+	// for, such as a setting whose default leaves the cluster open.
+	ClusterWarnings(c Cluster) []string
+}
+
+// Cluster is what a program knows of a cluster: chalkctl's cluster files, a rotation's nodes,
+// later a fleet's documents.
+type Cluster interface {
+	// Name is the cluster's name in messages.
+	Name() string
+	// Partial reports whether the cluster is known without its nodes' documents.
+	Partial() bool
+	// NodeNames are the cluster's nodes in name order; none on a partial cluster.
+	NodeNames() []string
+	// Documents are the node's documents after Set.NodeDocuments; none on a partial cluster.
+	// Callers read them and never change them.
+	Documents(node string) ([]config.Document, error)
+}
+
+// Nodes reaches a cluster's nodes with one set of credentials.
+type Nodes interface {
+	// Cluster is the cluster the nodes are of.
+	Cluster() Cluster
+	// Call runs fn on a connection to the installed node; fn's error names the node.
+	Call(ctx context.Context, node string, fn func(conn *client.Conn) error) error
+	// ViaFirst calls fn on the first of names that answers, moving on past those whose error next
+	// accepts, and returns the node that answered. The error names the node that gave it.
+	ViaFirst(ctx context.Context, names []string, next func(error) bool, fn func(conn *client.Conn) error) (string, error)
+}
+
+// ViaFirst calls fn through call on the first of names that answers, moving on past those whose
+// error next accepts, and returns the node that answered; the error names the node that gave it.
+// It implements Nodes.ViaFirst on top of Nodes.Call.
+func ViaFirst(ctx context.Context, call func(context.Context, string, func(*client.Conn) error) error, names []string, next func(error) bool, fn func(conn *client.Conn) error) (string, error) {
+	if len(names) == 0 {
+		return "", errors.New("no node to ask")
+	}
+	var last error
+	for _, name := range names {
+		err := call(ctx, name, fn)
+		if err == nil {
+			return name, nil
+		}
+		last = Named(name, err)
+		if !next(err) {
+			return "", last
+		}
+	}
+	return "", fmt.Errorf("none of %s answered: %w", strings.Join(names, ", "), last)
+}
+
+// Fetch returns a callback for Call and ViaFirst that runs rpc and keeps its response's message
+// in *msg.
+func Fetch[T any](msg **T, rpc func(conn *client.Conn) (*T, error)) func(conn *client.Conn) error {
+	return func(conn *client.Conn) error {
+		res, err := rpc(conn)
+		if err == nil {
+			*msg = res
+		}
+		return err
+	}
+}

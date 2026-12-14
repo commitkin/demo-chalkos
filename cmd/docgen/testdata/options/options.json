@@ -1,0 +1,603 @@
+{
+  "chalkos.disk.espSize": {
+    "declarations": [
+      {
+        "name": "modules/node/base/disk.nix",
+        "url": "https://example.org/modules/node/base/disk.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "\"1G\""
+    },
+    "description": "Size of the EFI system partition.",
+    "loc": [
+      "chalkos",
+      "disk",
+      "espSize"
+    ],
+    "readOnly": false,
+    "type": "string"
+  },
+  "chalkos.kernel.preempt": {
+    "declarations": [
+      {
+        "name": "modules/node/base/kernel.nix",
+        "url": "https://example.org/modules/node/base/kernel.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "\"voluntary\""
+    },
+    "description": "The kernel's preemption model.",
+    "loc": [
+      "chalkos",
+      "kernel",
+      "preempt"
+    ],
+    "readOnly": false,
+    "type": "one of \"none\", \"voluntary\""
+  },
+  "chalkos.forwarding.enable": {
+    "declarations": [
+      {
+        "name": "modules/node/network.nix",
+        "url": "https://example.org/modules/node/network.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "false"
+    },
+    "description": "Whether the node forwards packets between its interfaces.",
+    "loc": [
+      "chalkos",
+      "forwarding",
+      "enable"
+    ],
+    "readOnly": false,
+    "type": "boolean"
+  },
+  "chalkos.image.name": {
+    "declarations": [
+      {
+        "name": "modules/node/settings.nix",
+        "url": "https://example.org/modules/node/settings.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "null"
+    },
+    "description": "The image's name.",
+    "loc": [
+      "chalkos",
+      "image",
+      "name"
+    ],
+    "readOnly": false,
+    "type": "null or string"
+  },
+  "chalkos.kinds": {
+    "declarations": [
+      {
+        "name": "modules/node/kinds/default.nix",
+        "url": "https://example.org/modules/node/kinds/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Config kinds the image accepts.",
+    "loc": [
+      "chalkos",
+      "kinds"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.kinds.<name>.group": {
+    "declarations": [
+      {
+        "name": "modules/node/kinds/default.nix",
+        "url": "https://example.org/modules/node/kinds/default.nix"
+      }
+    ],
+    "description": "API group of the kind.",
+    "example": {
+      "_type": "literalExpression",
+      "text": "\"bgp.example.org\""
+    },
+    "loc": [
+      "chalkos",
+      "kinds",
+      "<name>",
+      "group"
+    ],
+    "readOnly": false,
+    "type": "string matching the pattern [a-z]+(\\.[a-z]+)+"
+  },
+  "chalkos.kinds.<name>.dir": {
+    "declarations": [
+      {
+        "name": "modules/node/kinds/default.nix",
+        "url": "https://example.org/modules/node/kinds/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "\"/run/chalkos/config/${group}/<kind>\""
+    },
+    "description": "Directory of the kind's documents.",
+    "loc": [
+      "chalkos",
+      "kinds",
+      "<name>",
+      "dir"
+    ],
+    "readOnly": true,
+    "type": "string"
+  },
+  "chalkos.kinds.<name>.rules": {
+    "declarations": [
+      {
+        "name": "modules/node/kinds/default.nix",
+        "url": "https://example.org/modules/node/kinds/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "[ ]"
+    },
+    "description": "Change rules\nof the kind.",
+    "example": {
+      "_type": "literalExpression",
+      "text": "[\n  # A rule.\n  { rule = \"true\"; message = \"never\"; }\n]"
+    },
+    "loc": [
+      "chalkos",
+      "kinds",
+      "<name>",
+      "rules"
+    ],
+    "readOnly": false,
+    "type": "list of (submodule)"
+  },
+  "chalkos.kinds.<name>.rules.*.takes": {
+    "declarations": [
+      {
+        "name": "modules/node/kinds/default.nix",
+        "url": "https://example.org/modules/node/kinds/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "\"refuse\""
+    },
+    "description": "What a refused change needs.",
+    "loc": [
+      "chalkos",
+      "kinds",
+      "<name>",
+      "rules",
+      "*",
+      "takes"
+    ],
+    "readOnly": false,
+    "type": "one of \"refuse\", \"reset\""
+  },
+  "systemd.services.<name>.chalkos.kinds": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/default.nix",
+        "url": "https://example.org/modules/node/runtime/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "[ ]"
+    },
+    "description": "Config kinds the unit reads.",
+    "example": {
+      "_type": "literalExpression",
+      "text": "[\n  \"Peer\"\n]"
+    },
+    "loc": [
+      "systemd",
+      "services",
+      "<name>",
+      "chalkos",
+      "kinds"
+    ],
+    "readOnly": false,
+    "type": "list of string"
+  },
+  "chalkos.kernel.moduleGroups": {
+    "declarations": [
+      {
+        "name": "modules/node/base/kernel.nix",
+        "url": "https://example.org/modules/node/base/kernel.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "[ ]"
+    },
+    "description": "Module groups.",
+    "loc": [
+      "chalkos",
+      "kernel",
+      "moduleGroups"
+    ],
+    "readOnly": false,
+    "type": "list of (one of \"gpu\", \"sound\")"
+  },
+  "chalkos.upgrade.bootTries": {
+    "declarations": [
+      {
+        "name": "modules/node/base/upgrade.nix",
+        "url": "https://example.org/modules/node/base/upgrade.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "3"
+    },
+    "description": "Boot tries.",
+    "loc": [
+      "chalkos",
+      "upgrade",
+      "bootTries"
+    ],
+    "readOnly": false,
+    "type": "positive integer, meaning >0"
+  },
+  "chalkos.console.enable": {
+    "declarations": [
+      {
+        "name": "modules/node/console.nix",
+        "url": "https://example.org/modules/node/console.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "true"
+    },
+    "description": "Whether the screen shows the console.",
+    "loc": [
+      "chalkos",
+      "console",
+      "enable"
+    ],
+    "readOnly": false,
+    "type": "boolean"
+  },
+  "chalkos.consoles": {
+    "declarations": [
+      {
+        "name": "modules/node/consoles.nix",
+        "url": "https://example.org/modules/node/consoles.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "[\n  \"ttyS0,115200\"\n  \"tty0\"\n]"
+    },
+    "description": "The kernel's consoles in order.",
+    "loc": [
+      "chalkos",
+      "consoles"
+    ],
+    "readOnly": false,
+    "type": "non-empty (list of string matching the pattern [A-Za-z0-9]+(,[A-Za-z0-9]+)*)"
+  },
+  "chalkos.debug.tools": {
+    "declarations": [
+      {
+        "name": "modules/node/debug.nix",
+        "url": "https://example.org/modules/node/debug.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "false"
+    },
+    "description": "Debug tools.",
+    "loc": [
+      "chalkos",
+      "debug",
+      "tools"
+    ],
+    "readOnly": false,
+    "type": "boolean"
+  },
+  "chalkos.facts": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/default.nix",
+        "url": "https://example.org/modules/node/runtime/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Facts.",
+    "loc": [
+      "chalkos",
+      "facts"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.validators": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/validators.nix",
+        "url": "https://example.org/modules/node/runtime/validators.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Validators.",
+    "loc": [
+      "chalkos",
+      "validators"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.outputs": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/default.nix",
+        "url": "https://example.org/modules/node/runtime/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Outputs.",
+    "loc": [
+      "chalkos",
+      "outputs"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.outputs.<name>.render": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/default.nix",
+        "url": "https://example.org/modules/node/runtime/default.nix"
+      }
+    ],
+    "description": "The renderer.",
+    "loc": [
+      "chalkos",
+      "outputs",
+      "<name>",
+      "render"
+    ],
+    "readOnly": false,
+    "type": "command, package or chalkosLib.render value"
+  },
+  "chalkos.effects": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/default.nix",
+        "url": "https://example.org/modules/node/runtime/default.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Effects.",
+    "loc": [
+      "chalkos",
+      "effects"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.diagnostics": {
+    "declarations": [
+      {
+        "name": "modules/node/diagnostics.nix",
+        "url": "https://example.org/modules/node/diagnostics.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Diagnostics.",
+    "loc": [
+      "chalkos",
+      "diagnostics"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.hooks": {
+    "declarations": [
+      {
+        "name": "modules/node/orchestration.nix",
+        "url": "https://example.org/modules/node/orchestration.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Hooks.",
+    "loc": [
+      "chalkos",
+      "hooks"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.tests": {
+    "declarations": [
+      {
+        "name": "modules/node/runtime/tests.nix",
+        "url": "https://example.org/modules/node/runtime/tests.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Tests.",
+    "loc": [
+      "chalkos",
+      "tests"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.flavor": {
+    "declarations": [
+      {
+        "name": "modules/node/flavor.nix",
+        "url": "https://example.org/modules/node/flavor.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "null"
+    },
+    "description": "The flavor.",
+    "loc": [
+      "chalkos",
+      "flavor"
+    ],
+    "readOnly": false,
+    "type": "null or string"
+  },
+  "chalkos.secrets.materials": {
+    "declarations": [
+      {
+        "name": "modules/node/secrets.nix",
+        "url": "https://example.org/modules/node/secrets.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Managed materials of the flavor.",
+    "loc": [
+      "chalkos",
+      "secrets",
+      "materials"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.storage.execPaths": {
+    "declarations": [
+      {
+        "name": "modules/node/base/exec-paths.nix",
+        "url": "https://example.org/modules/node/base/exec-paths.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Directories programs run from.",
+    "loc": [
+      "chalkos",
+      "storage",
+      "execPaths"
+    ],
+    "readOnly": false,
+    "type": "attribute set of boolean"
+  },
+  "chalkos.nodeCertificate.renewVia": {
+    "declarations": [
+      {
+        "name": "modules/node/node-certificate.nix",
+        "url": "https://example.org/modules/node/node-certificate.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "null"
+    },
+    "description": "Where a node renews its node certificate.",
+    "loc": [
+      "chalkos",
+      "nodeCertificate",
+      "renewVia"
+    ],
+    "readOnly": false,
+    "type": "null or submodule"
+  },
+  "chalkos.certificates": {
+    "declarations": [
+      {
+        "name": "modules/node/status-files.nix",
+        "url": "https://example.org/modules/node/status-files.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Certificates the image's services keep.",
+    "loc": [
+      "chalkos",
+      "certificates"
+    ],
+    "readOnly": false,
+    "type": "attribute set of (submodule)"
+  },
+  "chalkos.flavorFacts": {
+    "declarations": [
+      {
+        "name": "modules/node/flavor.nix",
+        "url": "https://example.org/modules/node/flavor.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "The facts of the image's flavor.",
+    "loc": [
+      "chalkos",
+      "flavorFacts"
+    ],
+    "readOnly": false,
+    "type": "attribute set of path"
+  },
+  "chalkos.imageDirectory.annotations": {
+    "declarations": [
+      {
+        "name": "modules/node/base/image-directory.nix",
+        "url": "https://example.org/modules/node/base/image-directory.nix"
+      }
+    ],
+    "default": {
+      "_type": "literalExpression",
+      "text": "{ }"
+    },
+    "description": "Annotations of the image's OCI manifest.",
+    "loc": [
+      "chalkos",
+      "imageDirectory",
+      "annotations"
+    ],
+    "readOnly": false,
+    "type": "attribute set of string"
+  }
+}

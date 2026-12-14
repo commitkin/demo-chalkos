@@ -1,0 +1,7 @@
+# Written by chalkos-storage from /state/storage.
+[Unit]
+Description=chalkos swap volume swap
+
+[Swap]
+What=/dev/disk/chalk-boot/swap
+Options=nofail

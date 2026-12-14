@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The mirror endpoints that chalkd tries, in order, before a registry itself.",
+  "properties": {
+    "apiVersion": {
+      "const": "oci.chalkos.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "Mirror"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "properties": {
+        "endpoints": {
+          "description": "URLs of the mirror's endpoints, which chalkd, chalkctl and the chalkos controller try in order before the registry itself. A path with a v2 segment is the registry API's root as written, as containerd's override_path takes it: https://host:5000/v2/ghcr.io serves ghcr.io/org/x at /v2/ghcr.io/org/x. Any other path is a prefix, with the API at <path>/v2. Each endpoint uses the Registry of its own host, and an http:// endpoint needs that Registry to set insecure.",
+          "examples": [
+            [
+              "https://mirror.example.com"
+            ]
+          ],
+          "items": {
+            "pattern": "^(?:https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+])(:[0-9]+)?(/[A-Za-z0-9._~%/-]*)?)$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "registry": {
+          "description": "Host of the registry as image references name it, with its port unless it is 443; an IPv6 address in brackets.",
+          "examples": [
+            "docker.io"
+          ],
+          "pattern": "^(?:([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+])(:[0-9]+)?)$",
+          "type": "string",
+          "x-chalkos-unique": [
+            {
+              "across": "kind",
+              "as": "host",
+              "hint": "give one Mirror per registry"
+            }
+          ]
+        }
+      },
+      "required": [
+        "endpoints",
+        "registry"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Mirror",
+  "type": "object",
+  "x-chalkos-kind": {
+    "group": "oci.chalkos.dev",
+    "kind": "Mirror",
+    "multiple": true,
+    "version": "v1alpha1"
+  }
+}

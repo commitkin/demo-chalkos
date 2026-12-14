@@ -1,0 +1,26 @@
+{
+  "osCA": {
+    "declarations": [{"name": "lib/images-arguments.nix", "url": "https://example.org/lib/images-arguments.nix"}],
+    "default": {"_type": "literalExpression", "text": "null"},
+    "description": "Public part of the cluster's secrets.\n\nnull builds open images.\n",
+    "example": {"_type": "literalExpression", "text": "./secrets.pub.json"},
+    "loc": ["osCA"], "readOnly": false, "type": "null or absolute path"
+  },
+  "nixpkgs": {
+    "declarations": [{"name": "lib/images-arguments.nix", "url": "https://example.org/lib/images-arguments.nix"}],
+    "default": {"_type": "literalMD", "text": "the nixpkgs chalkos is tested against"},
+    "description": "nixpkgs the images are built from.",
+    "loc": ["nixpkgs"], "readOnly": false, "type": "raw value"
+  },
+  "images": {
+    "declarations": [{"name": "lib/images-arguments.nix", "url": "https://example.org/lib/images-arguments.nix"}],
+    "default": {"_type": "literalExpression", "text": "[\n  {\n    name = \"node-metal\";\n  }\n]"},
+    "description": "The images.",
+    "loc": ["images"], "readOnly": false, "type": "list of (submodule)"
+  },
+  "images.*.name": {
+    "declarations": [{"name": "lib/images-arguments.nix", "url": "https://example.org/lib/images-arguments.nix"}],
+    "description": "The image's\nname.",
+    "loc": ["images", "*", "name"], "readOnly": false, "type": "string"
+  }
+}

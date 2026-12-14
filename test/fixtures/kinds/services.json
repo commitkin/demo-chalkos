@@ -1,0 +1,7 @@
+{
+  "chalkos-chrony-dhcp": {
+    "kinds": [
+      "TimeSync"
+    ]
+  }
+}
