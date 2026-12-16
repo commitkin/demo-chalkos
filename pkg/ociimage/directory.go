@@ -79,6 +79,9 @@ func FromDirectory(ctx context.Context, dir string) (_ v1.Image, closeImage func
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, err := DiskFormat.Resolve(ctx, nil, img); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", dir, err)
+	}
 	return img, p.Close, nil
 }
 

@@ -1,6 +1,7 @@
 package imagepull
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/chalkos-dev/chalkos/pkg/arch"
@@ -257,34 +259,54 @@ func writePartitions(path string, ar arch.Arch, root []byte, d disk) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// writeContract writes the contract's files as an image directory holds them: metadata.json,
-// schemas/, repart.d/ and facts/.
+// writeContract writes the contract's files as an image directory holds them: every file of
+// Contract.Files, in name order, making schemas/ and repart.d/ for the files in them.
 func writeContract(dir string, c ociimage.Contract) error {
-	files := map[string][]byte{"metadata.json": c.Metadata}
-	if c.Orchestration != nil {
-		files["orchestration.json"] = c.Orchestration
-	}
-	if c.Hooks != nil {
-		files["hooks.json"] = c.Hooks
-	}
-	for name, data := range c.Schemas {
-		files[filepath.Join("schemas", name)] = data
-	}
-	for name, data := range c.Definitions {
-		files[filepath.Join("repart.d", name)] = data
-	}
-	if c.FlavorFacts != nil {
-		files["flavor-facts.json"] = c.FlavorFacts
-	}
-	for _, sub := range []string{"schemas", "repart.d"} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+	files := c.Files()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
+		if err := os.WriteFile(path, files[name], 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// writeContractDirectory writes the image directory of a container image: its contract's files
+// alone, which chalkctl reads. Docker pulls the runnable image itself.
+func writeContractDirectory(_ context.Context, tmp string, a *ociimage.Artifact, _ ociimage.Source) error {
+	if err := writeContract(tmp, a.Contract); err != nil {
+		return err
+	}
+	return os.Chmod(tmp, 0o755)
+}
+
+// contractIdentity is the digest of the contract of the image directory dir, and of a's contract,
+// each as Contract.Tar writes it: the directory cannot rebuild the referrer's manifest without its
+// subject, and the registry's contract layer may be a tar of another tool. The read checked a's
+// contract layer against the digest its runnable manifest pins.
+func contractIdentity(_ context.Context, dir string, a *ociimage.Artifact) (string, string, error) {
+	c, err := ociimage.ReadContractDir(dir)
+	if err != nil {
+		return "", "", err
+	}
+	got, err := contractDigest(c)
+	if err != nil {
+		return "", "", err
+	}
+	want, err := contractDigest(a.Contract)
+	return "contract " + got.String(), "contract " + want.String(), err
+}
+
+// contractDigest is the digest of c as Contract.Tar writes it.
+func contractDigest(c ociimage.Contract) (v1.Hash, error) {
+	data, err := c.Tar()
+	if err != nil {
+		return v1.Hash{}, err
+	}
+	d, _, err := v1.SHA256(bytes.NewReader(data))
+	return d, err
 }

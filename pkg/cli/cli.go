@@ -116,6 +116,10 @@ type Options struct {
 	// SplitJoined prints each error that an error other than a usage error joins on a line of its
 	// own, after the root's name, as a log prints them.
 	SplitJoined bool
+	// Hint, when set, is what the tool's user can do about an error other than a usage error,
+	// which Execute prints on a line of its own after the error; empty prints nothing. A library's
+	// error says what went wrong, and the tool that knows its own commands says how to fix it.
+	Hint func(error) string
 }
 
 // Execute runs the command tree of root with ctx, prints its error and returns the exit status:
@@ -152,6 +156,11 @@ func Execute(ctx context.Context, root *cobra.Command, opts Options) int {
 		}
 		for _, e := range lines(printed, split) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", root.Name(), e)
+		}
+		if opts.Hint != nil && status != 2 {
+			if hint := opts.Hint(err); hint != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", root.Name(), hint)
+			}
 		}
 	}
 	if status == 2 {

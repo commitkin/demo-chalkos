@@ -58,10 +58,7 @@ func TestWriteLayout(t *testing.T) {
 	root := imagetest.WriteDir(t, in, nodeImage)
 	out := filepath.Join(dir, "out")
 	d := ocitest.Layout(t, in, out)
-	img, err := ociimage.ReadLayout(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	img := ocitest.ReadLayout(t, out).Root
 	if got, err := img.Digest(); err != nil || got != d {
 		t.Errorf("the layout's manifest is %s, %v; WriteLayout returned %s", got, err, d)
 	}
@@ -135,7 +132,7 @@ func TestWriteLayoutNeedsANewDirectory(t *testing.T) {
 		filepath.Join(dir, "exists"):         "exists",
 		filepath.Join(dir, "missing", "out"): "no such file or directory",
 	} {
-		if _, err := ociimage.WriteLayout(context.Background(), ocitest.Image(t, ocitest.Header(), ocitest.Contract()), out); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := ociimage.WriteLayout(context.Background(), ocitest.Manifests(t, ocitest.Image(t, ocitest.Header(), ocitest.Contract())), out); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("WriteLayout(%s) = %v, want %q", out, err, want)
 		}
 	}
@@ -322,7 +319,7 @@ func TestWriteLayoutStopsOnCtxCancellation(t *testing.T) {
 	out := filepath.Join(dir, "out")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ociimage.WriteLayout(ctx, ocitest.Image(t, ocitest.Header(), ocitest.Contract()), out); err == nil || !errors.Is(err, context.Canceled) {
+	if _, err := ociimage.WriteLayout(ctx, ocitest.Manifests(t, ocitest.Image(t, ocitest.Header(), ocitest.Contract())), out); err == nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("WriteLayout = %v, want context.Canceled", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -341,7 +338,7 @@ func TestWriteLayoutRefusesALayerWhoseContentDoesNotMatchItsDigest(t *testing.T)
 	}
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out")
-	if _, err := ociimage.WriteLayout(context.Background(), img, out); err == nil {
+	if _, err := ociimage.WriteLayout(context.Background(), ocitest.Manifests(t, img), out); err == nil {
 		t.Error("WriteLayout = nil error, want a digest mismatch")
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -349,37 +346,44 @@ func TestWriteLayoutRefusesALayerWhoseContentDoesNotMatchItsDigest(t *testing.T)
 	}
 }
 
-// TestReadLayoutRefusesACorruptManifestOrConfig refuses a layout whose manifest or config blob does
-// not hash to the digest that names it.
-func TestReadLayoutRefusesACorruptManifestOrConfig(t *testing.T) {
-	for _, which := range []string{"manifest", "config"} {
+// TestReadLayoutRefusesACorruptBlob refuses a layout whose manifest, config or contract
+// blob does not hash to the digest that names it. The contract's change is one letter of
+// metadata.json's image ID, which a tar reader alone would not notice.
+func TestReadLayoutRefusesACorruptBlob(t *testing.T) {
+	for _, which := range []string{"manifest", "config", "contract"} {
 		t.Run(which, func(t *testing.T) {
 			dir := t.TempDir()
 			in := filepath.Join(dir, "in")
 			imagetest.WriteDir(t, in, nodeImage)
 			out := filepath.Join(dir, "out")
 			target := ocitest.Layout(t, in, out)
-			if which == "config" {
-				img, err := ociimage.ReadLayout(out)
-				if err != nil {
-					t.Fatal(err)
-				}
-				m, err := img.Manifest()
+			if which != "manifest" {
+				ms := ocitest.ReadLayout(t, out)
+				m, err := ms.Root.Manifest()
 				if err != nil {
 					t.Fatal(err)
 				}
 				target = m.Config.Digest
+				if which == "contract" {
+					target = ms.ContractDigest
+				}
 			}
 			path := filepath.Join(out, "blobs", target.Algorithm, target.Hex)
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			data[len(data)-1] ^= 1
+			at := len(data) - 1
+			if which == "contract" {
+				// The tar's first entry is metadata.json, whose content starts at 512 with
+				// {"schemaVersion": 0, "id": "chalkos", and 28 bytes on is the c of chalkos.
+				at = 512 + 28
+			}
+			data[at] ^= 1
 			if err := os.WriteFile(path, data, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ociimage.ReadLayout(out); err == nil {
+			if _, err := ociimage.ReadLayout(context.Background(), out); err == nil {
 				t.Errorf("ReadLayout with a corrupt %s = nil error", which)
 			}
 		})
@@ -452,7 +456,7 @@ func TestReadHeaderRefusesANonChalkosImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ociimage.ReadHeader(img); err == nil || !strings.Contains(err.Error(), "it is no chalkos image") {
+	if _, err := ociimage.ReadHeader(img); err == nil || !strings.Contains(err.Error(), `its artifact type is "" and its config's media type`) {
 		t.Errorf("ReadHeader = %v", err)
 	}
 }

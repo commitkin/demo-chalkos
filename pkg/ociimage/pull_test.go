@@ -719,3 +719,18 @@ func TestPassable(t *testing.T) {
 		}
 	}
 }
+
+// A node pulls images of the disk format alone.
+func TestPullRefusesAContainerImage(t *testing.T) {
+	host := ocitest.Registry(t)
+	ms := ocitest.ContainerImage(t, strings.Repeat("cd", 32))
+	pinned := ocitest.PushManifests(t, ms, host+"/lab/lab-container:v1")
+	p, err := ociimage.NewPull(context.Background(), pinned[0], []ociimage.Source{ocitest.Source(t, pinned[0])}, ms.Header, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.Contract(); err == nil || !strings.Contains(err.Error(), "it is an image of the container format; a node installs images of the disk format") {
+		t.Errorf("Contract = %v", err)
+	}
+}

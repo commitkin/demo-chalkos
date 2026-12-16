@@ -1,6 +1,7 @@
 package imagepull_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,8 +15,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 
 	"github.com/chalkos-dev/chalkos/pkg/fatfs"
 	"github.com/chalkos-dev/chalkos/pkg/image"
@@ -149,6 +152,38 @@ func TestDirectoryRoundTrip(t *testing.T) {
 	}
 }
 
+// TestDirectoryKeepsTheWholeContract pulls an image whose contract holds every optional file
+// into a directory whose contract reads as the built one, and finds the image there on a second
+// pull.
+func TestDirectoryKeepsTheWholeContract(t *testing.T) {
+	built := buildImage(t, "a")
+	for _, name := range []string{"flavor-facts.json", "orchestration.json", "hooks.json", "secrets.json"} {
+		if err := os.WriteFile(filepath.Join(built, name), []byte(`{"file": "`+name+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := ocitest.Registry(t) + "/lab/node-metal:v1"
+	ocitest.PushDirectory(t, built, ref)
+	out := filepath.Join(t.TempDir(), "node-metal")
+	if _, err := imagepull.Directory(context.Background(), ref, out, ocitest.Source(t, ref)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ociimage.ReadContractDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ociimage.ReadContractDir(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the pulled contract is %+v, want %+v", got, want)
+	}
+	if p, err := imagepull.Directory(context.Background(), ref, out, ocitest.Source(t, ref)); err != nil || !p.Present {
+		t.Errorf("pulling the same image again: %+v, %v, want it left as present", p, err)
+	}
+}
+
 // TestDirectoryIsReproducible pulls the same image twice into the same raw disk image, byte for
 // byte, whose disk GUID, ESP partition UUID and ESP volume ID are those systemd-repart gives an
 // image's build.
@@ -212,14 +247,11 @@ func TestLayoutKeepsTheDigest(t *testing.T) {
 	if p.Reference != pinned {
 		t.Errorf("pulled %s, want %s", p.Reference, pinned)
 	}
-	img, err := ociimage.ReadLayout(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := img.Digest(); host+"/lab/node-metal@"+d.String() != pinned {
+	ms := ocitest.ReadLayout(t, out)
+	if d, _ := ms.Root.Digest(); host+"/lab/node-metal@"+d.String() != pinned {
 		t.Errorf("the layout holds %s, want %s", d, pinned)
 	}
-	pushed, err := ociimage.Push(context.Background(), img, host+"/site/node-metal:v1", ocitest.Source(t, host+"/site/node-metal:v1"))
+	pushed, err := ociimage.Push(context.Background(), ms, host+"/site/node-metal:v1", ocitest.Source(t, host+"/site/node-metal:v1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,5 +381,89 @@ func assertEmpty(t *testing.T, dir string) {
 	}
 	if len(entries) > 0 {
 		t.Errorf("%s holds %v after a failed pull", dir, entries)
+	}
+}
+
+// Each format's image pulls into an image directory that holds its contract, a raw disk for the
+// disk format alone, and a second pull finds the image there.
+func TestDirectoryEveryFormat(t *testing.T) {
+	for _, fi := range ocitest.FormatImages(t) {
+		t.Run(fi.Format.Name(), func(t *testing.T) {
+			ref := ocitest.Registry(t) + "/x/" + fi.Format.Name() + ":v1"
+			pinned := ocitest.PushManifests(t, fi.Image, ref)
+			dir := filepath.Join(t.TempDir(), "pulled")
+			p, err := imagepull.Directory(context.Background(), ref, dir, ocitest.Source(t, ref))
+			if err != nil || p.Reference != pinned[0] || p.Header != fi.Image.Header || p.Present {
+				t.Fatalf("Directory = %+v, %v", p, err)
+			}
+			got, err := ociimage.ReadContractDir(dir)
+			if err != nil || !reflect.DeepEqual(got.Files(), fi.Image.Contract.Files()) {
+				t.Errorf("contract = %v, %v", got.Files(), err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "chalkos.raw")); (err == nil) != (fi.Format == ociimage.DiskFormat) {
+				t.Errorf("the pull of an image of the %s format wrote chalkos.raw: %v", fi.Format.Name(), err == nil)
+			}
+			if p, err := imagepull.Directory(context.Background(), ref, dir, ocitest.Source(t, ref)); err != nil || !p.Present {
+				t.Errorf("second Directory = %+v, %v", p, err)
+			}
+		})
+	}
+}
+
+// Each format's image pulls into a layout that holds every manifest of its format in order, and a
+// second pull finds them there.
+func TestLayoutEveryFormat(t *testing.T) {
+	for _, fi := range ocitest.FormatImages(t) {
+		t.Run(fi.Format.Name(), func(t *testing.T) {
+			ref := ocitest.Registry(t) + "/x/" + fi.Format.Name() + ":v1"
+			ocitest.PushManifests(t, fi.Image, ref)
+			dir := filepath.Join(t.TempDir(), "pulled")
+			if _, err := imagepull.Layout(context.Background(), ref, dir, ocitest.Source(t, ref)); err != nil {
+				t.Fatal(err)
+			}
+			got := ocitest.ReadLayout(t, dir)
+			gd, _ := got.Descriptors()
+			wd, _ := fi.Image.Descriptors()
+			if got.Format != fi.Format || !reflect.DeepEqual(gd, wd) {
+				t.Errorf("layout = the %s format, %v; want %v", got.Format.Name(), gd, wd)
+			}
+			if p, err := imagepull.Layout(context.Background(), ref, dir, ocitest.Source(t, ref)); err != nil || !p.Present {
+				t.Errorf("second Layout = %+v, %v", p, err)
+			}
+		})
+	}
+}
+
+// A second pull finds a container image whose contract layer another tar tool wrote, with a
+// directory entry and modification times, which Contract.Tar does not write byte for byte.
+func TestDirectoryOfAContractOfAnotherTar(t *testing.T) {
+	root := strings.Repeat("cd", 32)
+	c := ocitest.ContainerContract(root)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "schemas/", Mode: 0o755, ModTime: time.Unix(1700000000, 0)})
+	for name, data := range c.Files() {
+		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: time.Unix(1700000000, 0)})
+		tw.Write(data)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	layer := ociimage.BytesBlob(ociimage.ContractType, buf.Bytes())
+	runnable := mutate.Annotations(ocitest.Plain(t), map[string]string{
+		ociimage.FormatAnnotation: "container", ociimage.ContractAnnotation: layer.Digest.String(),
+		ociimage.NameAnnotation: "lab-container", ociimage.RootHashAnnotation: root,
+	}).(v1.Image)
+	contract, err := ociimage.BuildContract(ocitest.ContainerHeader(root), nil, layer, ocitest.DescriptorOf(t, runnable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := ocitest.Registry(t) + "/x/lab-container:v1"
+	ocitest.PushImages(t, ref, runnable, contract)
+	dir := filepath.Join(t.TempDir(), "pulled")
+	for i, present := range []bool{false, true} {
+		if p, err := imagepull.Directory(context.Background(), ref, dir, ocitest.Source(t, ref)); err != nil || p.Present != present {
+			t.Errorf("pull %d = %+v, %v", i+1, p, err)
+		}
 	}
 }

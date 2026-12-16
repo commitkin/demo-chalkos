@@ -6,10 +6,12 @@ package chalkbuild
 
 import (
 	"context"
+	"errors"
 
 	"github.com/spf13/cobra"
 
 	"github.com/chalkos-dev/chalkos/pkg/cli"
+	"github.com/chalkos-dev/chalkos/pkg/ociimage"
 	"github.com/chalkos-dev/chalkos/pkg/version"
 )
 
@@ -30,5 +32,13 @@ func NewCommand() *cobra.Command {
 // Execute runs chalkbuild's command tree with ctx, prints its error and returns the exit status:
 // 2 and the command's usage after a usage error, 1 after another error.
 func Execute(ctx context.Context, root *cobra.Command) int {
-	return cli.Execute(ctx, root, cli.Options{})
+	return cli.Execute(ctx, root, cli.Options{Hint: hint})
+}
+
+// hint is what an image author can do about err, which chalkbuild prints after it.
+func hint(err error) string {
+	if errors.Is(err, ociimage.ErrNoReferrer) {
+		return "push the container image's OCI layout with chalkbuild push, which pushes its contract with it"
+	}
+	return ""
 }

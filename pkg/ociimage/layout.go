@@ -10,11 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
-	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/chalkos-dev/chalkos/pkg/atomicfile"
 )
@@ -25,13 +26,14 @@ func IsLayout(dir string) bool {
 	return err == nil
 }
 
-// WriteLayout writes a chalkos image as an OCI image layout into the new directory out, whose
-// index.json names its one manifest with the artifact type, and returns the manifest's digest.
-// It writes out as atomicfile.NewDir does; ctx ending stops the copy of a layer.
-func WriteLayout(ctx context.Context, img v1.Image, out string) (v1.Hash, error) {
+// WriteLayout writes a chalkos image as an OCI image layout into the new directory out: every
+// manifest of its format, the root first, each named in index.json with its artifact type. It
+// returns the root manifest's digest. It writes out as atomicfile.NewDir does; ctx ending stops
+// the copy of a layer.
+func WriteLayout(ctx context.Context, ms *Manifests, out string) (v1.Hash, error) {
 	var digest v1.Hash
 	err := atomicfile.NewDir(out, func(tmp string) (err error) {
-		digest, err = FillLayout(ctx, img, tmp)
+		digest, err = FillLayout(ctx, ms, tmp)
 		return err
 	})
 	return digest, err
@@ -39,67 +41,84 @@ func WriteLayout(ctx context.Context, img v1.Image, out string) (v1.Hash, error)
 
 // FillLayout writes the layout WriteLayout writes into the empty directory tmp, in place, for a
 // caller that checks the layout before it renames it, within an atomicfile.NewDir of its own.
-func FillLayout(ctx context.Context, img v1.Image, tmp string) (v1.Hash, error) {
+func FillLayout(ctx context.Context, ms *Manifests, tmp string) (v1.Hash, error) {
 	p, err := layout.Write(tmp, empty.Index)
 	if err != nil {
 		return v1.Hash{}, err
 	}
-	layers, err := img.Layers()
+	descs, err := ms.Descriptors()
 	if err != nil {
 		return v1.Hash{}, err
+	}
+	written := map[v1.Hash]bool{}
+	for i, img := range ms.All() {
+		if err := appendImage(ctx, p, img, descs[i], written); err != nil {
+			return v1.Hash{}, err
+		}
+	}
+	return descs[0].Digest, finishLayout(tmp)
+}
+
+// appendImage writes img's layers, each checked against its digest, its config and its manifest
+// into the layout p, and names it in index.json by desc. written holds the layers the layout's
+// write has written and checked already, which it skips: a manifest may list a layer twice, and
+// WriteBlob does not write a blob that exists, so a second check would read nothing.
+func appendImage(ctx context.Context, p layout.Path, img v1.Image, desc v1.Descriptor, written map[v1.Hash]bool) error {
+	layers, err := img.Layers()
+	if err != nil {
+		return err
 	}
 	for _, l := range layers {
 		d, err := l.Digest()
 		if err != nil {
-			return v1.Hash{}, err
+			return err
+		}
+		if written[d] {
+			continue
 		}
 		vr, err := NewVerifiedReader(l)
 		if err != nil {
-			return v1.Hash{}, err
+			return err
 		}
 		if err := p.WriteBlob(d, ctxReader{ctx, vr}); err != nil {
-			return v1.Hash{}, err
+			return err
 		}
 		if err := vr.Verify(); err != nil {
-			return v1.Hash{}, fmt.Errorf("the layer %s: %w", d, err)
+			return fmt.Errorf("the layer %s: %w", d, err)
 		}
+		written[d] = true
 	}
 	configName, err := img.ConfigName()
 	if err != nil {
-		return v1.Hash{}, err
+		return err
 	}
 	config, err := img.RawConfigFile()
 	if err != nil {
-		return v1.Hash{}, err
+		return err
 	}
 	if err := p.WriteBlob(configName, io.NopCloser(bytes.NewReader(config))); err != nil {
-		return v1.Hash{}, err
-	}
-	digest, err := img.Digest()
-	if err != nil {
-		return v1.Hash{}, err
+		return err
 	}
 	manifest, err := img.RawManifest()
 	if err != nil {
-		return v1.Hash{}, err
+		return err
 	}
-	if err := p.WriteBlob(digest, io.NopCloser(bytes.NewReader(manifest))); err != nil {
-		return v1.Hash{}, err
+	if err := p.WriteBlob(desc.Digest, io.NopCloser(bytes.NewReader(manifest))); err != nil {
+		return err
 	}
-	if err := p.AppendDescriptor(v1.Descriptor{MediaType: types.OCIManifestSchema1, Size: int64(len(manifest)), Digest: digest, ArtifactType: ArtifactType}); err != nil {
-		return v1.Hash{}, err
-	}
-	// layout.Write and AppendDescriptor write index.json and oci-layout world-writable; a layout
-	// is otherwise read-only once written, so narrow them before the layout becomes visible as out.
+	return p.AppendDescriptor(desc)
+}
+
+// finishLayout narrows the modes of a layout written in tmp: layout.Write and AppendDescriptor
+// write index.json and oci-layout world-writable, and a layout is read-only once written, so
+// narrow them before the layout becomes visible.
+func finishLayout(tmp string) error {
 	for _, name := range []string{"oci-layout", "index.json"} {
 		if err := os.Chmod(filepath.Join(tmp, name), 0o644); err != nil {
-			return v1.Hash{}, err
+			return err
 		}
 	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return v1.Hash{}, err
-	}
-	return digest, nil
+	return os.Chmod(tmp, 0o755)
 }
 
 // ctxReader fails once ctx ends, so that Ctrl-C stops the copy of a store of gigabytes.
@@ -164,9 +183,11 @@ func (v *VerifiedReader) Verify() error {
 	return nil
 }
 
-// ReadLayout reads the chalkos image of the layout at dir, whose index.json names one manifest.
-// It checks the manifest and config against their digests; VerifiedReader checks the layers.
-func ReadLayout(dir string) (v1.Image, error) {
+// ReadLayout reads the chalkos image of the OCI image layout at dir, as WriteLayout writes it:
+// index.json names the image's root manifest first and the manifests that refer to it after it,
+// in its format's order, and nothing else. It checks each manifest and config against their
+// digests; VerifiedReader checks the layers.
+func ReadLayout(ctx context.Context, dir string) (*Manifests, error) {
 	p, err := layout.FromPath(dir)
 	if err != nil {
 		return nil, err
@@ -179,36 +200,35 @@ func ReadLayout(dir string) (v1.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(im.Manifests) != 1 {
-		return nil, fmt.Errorf("%s names %d manifests in its index.json; a chalkos image's layout names one", dir, len(im.Manifests))
+	if len(im.Manifests) == 0 {
+		return nil, fmt.Errorf("%s names no manifest in its index.json", dir)
 	}
-	desc := im.Manifests[0]
-	img, err := index.Image(desc.Digest)
+	s := LayoutStore(index)
+	root, err := s.Image(ctx, im.Manifests[0].Digest)
 	if err != nil {
-		return nil, err
-	}
-	rawManifest, err := img.RawManifest()
-	if err != nil {
-		return nil, err
-	}
-	if err := checkBlobDigest(rawManifest, desc.Digest, desc.Size); err != nil {
-		return nil, fmt.Errorf("%s: its manifest %w", dir, err)
-	}
-	m, err := img.Manifest()
-	if err != nil {
-		return nil, err
-	}
-	config, err := img.RawConfigFile()
-	if err != nil {
-		return nil, err
-	}
-	if err := checkBlobDigest(config, m.Config.Digest, m.Config.Size); err != nil {
-		return nil, fmt.Errorf("%s: its config %w", dir, err)
-	}
-	if _, err := ReadHeader(img); err != nil {
 		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
-	return img, nil
+	ms, err := Resolve(ctx, s, root)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	want, err := ms.Descriptors()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.EqualFunc(im.Manifests, want, func(a, b v1.Descriptor) bool { return a.Digest == b.Digest }) {
+		return nil, fmt.Errorf("%s names %d manifests in its index.json, %s; an image of the %s format names %d, %s, in that order", dir, len(im.Manifests), digests(im.Manifests), ms.Format.Name(), len(want), digests(want))
+	}
+	return ms, nil
+}
+
+// digests lists the descriptors' digests, for an error.
+func digests(descs []v1.Descriptor) string {
+	var s []string
+	for _, d := range descs {
+		s = append(s, d.Digest.String())
+	}
+	return strings.Join(s, ", ")
 }
 
 // checkBlobDigest fails unless data is exactly size bytes whose digest is want.

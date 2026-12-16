@@ -171,3 +171,26 @@ func TestExecuteExit(t *testing.T) {
 		}
 	}
 }
+
+// Hint's text follows the error it has a hint for, on a line of its own; a usage error gets none.
+func TestExecuteHint(t *testing.T) {
+	hint := func(err error) string {
+		if strings.Contains(err.Error(), "failed") || strings.Contains(err.Error(), "usage") {
+			return "try again"
+		}
+		return ""
+	}
+	for args, want := range map[string]string{
+		"fail":      "tool: failed\ntool: try again\n",
+		"joined a":  "tool: first\nsecond\n",
+		"group one": "tool: usage: accepts 1 arg(s), received 0\nUsage:",
+	} {
+		var stderr bytes.Buffer
+		root := tree(&stderr)
+		root.SetArgs(strings.Fields(args))
+		Execute(context.Background(), root, Options{Hint: hint})
+		if !strings.HasPrefix(stderr.String(), want) || (args == "joined a" && stderr.String() != want) {
+			t.Errorf("tool %s prints %q, want it to start with %q", args, stderr.String(), want)
+		}
+	}
+}

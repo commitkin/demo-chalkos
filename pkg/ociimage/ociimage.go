@@ -1,7 +1,10 @@
-// Package ociimage reads and writes chalkos images as OCI artifacts: one image manifest of the
-// artifact type application/vnd.chalkos.image.v1, whose config is the image's header, whose
-// layers are its store, hash tree, UKI, boot loader and contract, stored uncompressed, and whose
-// annotations are those of its metadata.json. A layer is found by its media type, not its
+// Package ociimage reads and writes chalkos images as OCI manifests, in the formats Formats
+// lists. A node image, of the disk format, is one image manifest of the artifact type
+// application/vnd.chalkos.image.v1, whose config is the image's header, whose layers are its
+// store, hash tree, UKI, boot loader and contract, stored uncompressed, and whose annotations are
+// those of its metadata.json. A container image, of the container format, is a runnable image
+// with its contract as an OCI referrer of the artifact type
+// application/vnd.chalkos.image.contract.v1. A layer is found by its media type, not its
 // position.
 package ociimage
 
@@ -20,8 +23,23 @@ import (
 	"github.com/chalkos-dev/chalkos/pkg/schema"
 )
 
-// ArtifactType is the artifact type of a chalkos image's manifest.
+// ArtifactType is the artifact type of a node image's manifest, of the disk format.
 const ArtifactType = "application/vnd.chalkos.image.v1"
+
+// ContractArtifactType is the artifact type of a container image's contract artifact: the
+// header as config and the contract as its one layer, the referrer of the runnable image.
+const ContractArtifactType = "application/vnd.chalkos.image.contract.v1"
+
+// The annotations of a container image's runnable manifest: its format, which tells it from
+// another image that names a chalkos image, such as a KubeVirt containerDisk; the digest of its
+// contract layer, which pins the one contract referrer a reader accepts; and the name and root
+// hash of the chalkos image, which that contract must describe.
+const (
+	FormatAnnotation   = "dev.chalkos.image.format"
+	ContractAnnotation = "dev.chalkos.image.contract"
+	NameAnnotation     = "dev.chalkos.image.name"
+	RootHashAnnotation = "dev.chalkos.image.root-hash"
+)
 
 // The media types of a chalkos image's config and layers.
 const (
@@ -33,8 +51,11 @@ const (
 	ContractType   types.MediaType = "application/vnd.chalkos.image.contract.v1.tar"
 )
 
-// layerTypes are the media types of an image's layers, in the order Build writes them.
+// layerTypes are the media types of a node image's layers, in the order Build writes them.
 var layerTypes = []types.MediaType{StoreType, HashTreeType, UKIType, BootLoaderType, ContractType}
+
+// contractLayerTypes are the media types of a contract artifact's layers.
+var contractLayerTypes = []types.MediaType{ContractType}
 
 // Header is a chalkos image's config: what identifies the image and what it runs on.
 type Header struct {
@@ -117,7 +138,21 @@ func Build(h Header, annotations map[string]string, store, hashTree, uki, bootLo
 	if err != nil {
 		return nil, err
 	}
-	return build(config, annotations, []Blob{store, hashTree, uki, bootLoader, contract})
+	return build(ArtifactType, config, annotations, layerTypes, []Blob{store, hashTree, uki, bootLoader, contract}, nil)
+}
+
+// BuildContract is the contract artifact of a container image: the header, the manifest's
+// annotations and the contract layer, referring to subject, the runnable image's manifest.
+// NewManifests and Resolve check that the header names a platform of the container format.
+func BuildContract(h Header, annotations map[string]string, contract Blob, subject v1.Descriptor) (v1.Image, error) {
+	if err := h.check(); err != nil {
+		return nil, fmt.Errorf("the contract: %w", err)
+	}
+	config, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	return build(ContractArtifactType, config, annotations, contractLayerTypes, []Blob{contract}, &subject)
 }
 
 // Replace is img with the blobs in place of its layers of their media types; its config, its
@@ -158,12 +193,15 @@ func Replace(img v1.Image, blobs ...Blob) (v1.Image, error) {
 		}
 		layers[i] = Blob{MediaType: mt, Size: size, Digest: digest, Open: l.Compressed}
 	}
-	return build(config, m.Annotations, layers)
+	return build(ArtifactType, config, m.Annotations, layerTypes, layers, nil)
 }
 
-// build is the image of the config, the manifest's annotations and the layers, of the media types
-// of layerTypes in order.
-func build(config []byte, annotations map[string]string, layers []Blob) (v1.Image, error) {
+// build is the image of the artifact type, config, annotations and layers, of the media types of
+// kinds in order, which refers to subject unless it is nil.
+func build(artifactType string, config []byte, annotations map[string]string, kinds []types.MediaType, layers []Blob, subject *v1.Descriptor) (v1.Image, error) {
+	if len(layers) != len(kinds) {
+		return nil, fmt.Errorf("%d layers, not the %d of %s", len(layers), len(kinds), artifactType)
+	}
 	configDigest, configSize, err := v1.SHA256(bytes.NewReader(config))
 	if err != nil {
 		return nil, err
@@ -171,14 +209,15 @@ func build(config []byte, annotations map[string]string, layers []Blob) (v1.Imag
 	m := v1.Manifest{
 		SchemaVersion: 2,
 		MediaType:     types.OCIManifestSchema1,
-		ArtifactType:  ArtifactType,
+		ArtifactType:  artifactType,
 		Config:        v1.Descriptor{MediaType: HeaderType, Size: configSize, Digest: configDigest},
 		Annotations:   annotations,
+		Subject:       subject,
 	}
 	a := &artifact{config: config, blobs: map[v1.Hash]Blob{}}
 	for i, b := range layers {
-		if b.MediaType != layerTypes[i] {
-			return nil, fmt.Errorf("layer %d is of the media type %s, not %s", i, b.MediaType, layerTypes[i])
+		if b.MediaType != kinds[i] {
+			return nil, fmt.Errorf("layer %d is of the media type %s, not %s", i, b.MediaType, kinds[i])
 		}
 		if _, dup := a.blobs[b.Digest]; dup {
 			return nil, fmt.Errorf("two layers share the digest %s", b.Digest)
@@ -218,17 +257,27 @@ func (l layer) Size() (int64, error)                { return l.b.Size, nil }
 func (l layer) MediaType() (types.MediaType, error) { return l.b.MediaType, nil }
 func (l layer) Compressed() (io.ReadCloser, error)  { return l.b.Open() }
 
-// ReadHeader checks that img is a chalkos image, of the artifact type and with one layer of each
-// media type, and returns its header.
-func ReadHeader(img v1.Image) (Header, error) {
+// ReadHeader checks that img is a node image's manifest, of the disk format's artifact type and
+// with one layer of each of its media types, and returns its header.
+func ReadHeader(img v1.Image) (Header, error) { return readHeader(img, ArtifactType, layerTypes) }
+
+// ReadContractHeader checks that img is a container image's contract artifact and returns its
+// header.
+func ReadContractHeader(img v1.Image) (Header, error) {
+	return readHeader(img, ContractArtifactType, contractLayerTypes)
+}
+
+// readHeader checks that img's manifest is of the artifact type, with a header as config and one
+// layer of each of kinds, and returns its header.
+func readHeader(img v1.Image, artifactType string, kinds []types.MediaType) (Header, error) {
 	m, err := img.Manifest()
 	if err != nil {
 		return Header{}, err
 	}
-	if m.ArtifactType != ArtifactType || m.Config.MediaType != HeaderType {
-		return Header{}, fmt.Errorf("it is no chalkos image: its artifact type is %q and its config's media type %q, not %s and %s", m.ArtifactType, m.Config.MediaType, ArtifactType, HeaderType)
+	if m.ArtifactType != artifactType || m.Config.MediaType != HeaderType {
+		return Header{}, fmt.Errorf("its artifact type is %q and its config's media type %q, not %s and %s", m.ArtifactType, m.Config.MediaType, artifactType, HeaderType)
 	}
-	for _, mt := range layerTypes {
+	for _, mt := range kinds {
 		if _, err := find(m, mt); err != nil {
 			return Header{}, err
 		}

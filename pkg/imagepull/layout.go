@@ -1,7 +1,6 @@
 package imagepull
 
 import (
-	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -14,17 +13,9 @@ import (
 	"github.com/chalkos-dev/chalkos/pkg/verity"
 )
 
-// writeLayout writes the layout of the image a describes into tmp: its manifest and config as the
-// registry serves them and its layers, each checked against its digest, then checks its store
-// against its hash tree.
-func writeLayout(ctx context.Context, tmp string, a *ociimage.Artifact, src ociimage.Source) error {
-	img, err := ociimage.Image(ctx, a.Reference, src)
-	if err != nil {
-		return err
-	}
-	if _, err := ociimage.FillLayout(ctx, img, tmp); err != nil {
-		return err
-	}
+// checkDiskLayout checks a disk-format layout's store against its hash tree, every block as
+// dm-verity reads it.
+func checkDiskLayout(tmp string, a *ociimage.Artifact) error {
 	blob := func(mediaType types.MediaType) (*os.File, int64, error) {
 		d, err := a.Descriptor(mediaType)
 		if err != nil {

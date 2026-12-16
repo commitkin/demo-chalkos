@@ -14,14 +14,19 @@ directory, and prints the reference by digest the pull resolved it to. A tag is 
 and every fetch after it names the digest.
 
 Without --layout, the directory becomes an image directory as nix build makes it: the raw disk
-image, repart-output.json, metadata.json, schemas, repart.d and facts. The cluster files' directory
-source, install, upgrade, chalklab and chalkbuild read it as a built image of the same digest,
-and two pulls of an image write the same bytes.
-With --layout, the directory becomes the OCI image layout of the manifest the registry serves,
-byte for byte, which chalkbuild push or another OCI tool pushes to another registry under the
-same digest. The layout holds no cosign signatures.
+image, repart-output.json and the contract's files, metadata.json, schemas, repart.d and the
+optional files at its root. The cluster files' directory source, install, upgrade, chalklab and
+chalkbuild read it as a built image of the same digest, and two pulls of an image write the same
+bytes.
+With --layout, the directory becomes the OCI image layout of every manifest of the image, as the
+registry serves them, byte for byte, which chalkbuild push or another OCI tool pushes to another
+registry under the same digests. The layout holds no cosign signatures.
 
-The pull checks the image as a node does: its header against its manifest and contract, every
+For a container image, the reference names the runnable image, and the pull finds its chalkos
+contract as an OCI referrer. Without --layout the directory holds the contract alone, the image
+directory chalkctl reads; Docker pulls the runnable image itself.
+
+The pull checks a node image as a node does: its header against its manifest and contract, every
 part against its digest and the store against its hash tree. The directory appears only once
 the whole image is written and checked. It must not exist or be empty; one that holds the same
 image already is left as it is, and one that holds anything else is refused.
